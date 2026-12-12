@@ -789,6 +789,8 @@ class MainWindow(QMainWindow):
                 output_audio_preview_name = name_id + '_preview.ogg'
                 output_audio_instru_name = name_id + '_instru.ogg'
                 output_txt_name = name_id + '.vxla'
+                output_duet_txt_name = name_id + '_duet.vxla'
+                output_duet_image_name = name_id + '_duet.png'
 
                 has_video = GuiElement.Icon.X.get_icon()
                 has_audio = GuiElement.Icon.X.get_icon()
@@ -798,7 +800,11 @@ class MainWindow(QMainWindow):
                 all_files = os.listdir(directory_path)
                 for file in all_files:
                     file_lower = file.lower()
-                    if directory != Path(file).stem and directory != self.sanitize_name(Path(file).stem):
+                    stem = Path(file).stem
+                    matches_song_name = directory == stem or directory == self.sanitize_name(stem)
+                    # duet charts are often named '<song folder> [MULTI].txt'
+                    matches_duet_name = file_lower.endswith(SupportedFormats.TXT_EXTENSIONS) and stem.startswith(directory)
+                    if not matches_song_name and not matches_duet_name:
                         continue
                     if file_lower.endswith(SupportedFormats.VIDEO_EXTENSIONS):
                         has_video = GuiElement.Icon.CHECK.get_icon()
@@ -830,7 +836,8 @@ class MainWindow(QMainWindow):
                     "outputs": [output_video_name, output_audio_name, output_audio_preview_name,
                                 output_audio_instru_name,
                                 output_image_name, png_in_game_file_name, png_long_file_name,
-                                png_result_file_name, output_txt_name],
+                                png_result_file_name, output_txt_name,
+                                output_duet_txt_name, output_duet_image_name],
                     "is_cached": cached_video or cached_audio or cached_image or cached_txt,
                 })
 
