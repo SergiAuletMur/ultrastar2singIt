@@ -713,15 +713,17 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
             duet_vxla_name = name_id + '_duet.vxla'
             duet_png_name = name_id + '_duet.png'
             duet_generated = False
-            if sing_it and sing_it.get("is_duet"):
-                if output_format != XML_FORMAT:
+            if output_format != XML_FORMAT:
+                if sing_it and sing_it.get("is_duet"):
                     logger.warning(f"'{dir_long_name}': duets are only supported in the 2022/2023 XML format, converting as solo")
-                elif UltrastarToSingit.write_duet_vxla_file(sing_it, duet_vxla_name, os.fspath(list_in_dir)):
-                    shutil.copy2(os.fspath(list_in_dir / png_file_name), os.fspath(list_in_dir / duet_png_name))
-                    duet_generated = True
-                    logger.info('created : ' + duet_vxla_name + ' + ' + duet_png_name)
-                else:
-                    logger.warning(f"'{dir_long_name}': P1/P2 markers found but only one singer has notes, converting as solo")
+            elif sing_it and UltrastarToSingit.write_duet_vxla_file(sing_it, duet_vxla_name, os.fspath(list_in_dir), coop_for_solo=True):
+                shutil.copy2(os.fspath(list_in_dir / png_file_name), os.fspath(list_in_dir / duet_png_name))
+                duet_generated = True
+                # a real duet needs notes for both players, otherwise both singers take the whole song
+                split = bool(sing_it.get("is_duet")) and any(n.get("player", 0) == 2 for n in sing_it["notes"])
+                if sing_it.get("is_duet") and not split:
+                    logger.warning(f"'{dir_long_name}': P1/P2 markers found but only one singer has notes, both will sing the whole song")
+                logger.info(f'created : {duet_vxla_name} ({"P1/P2 split" if split else "coop"}) + {duet_png_name}')
 
             # Validate that all required converted files were created successfully
             required = get_required_files(name_id, output_format, list_in_dir)

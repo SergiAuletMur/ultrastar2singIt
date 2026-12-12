@@ -696,21 +696,27 @@ def _save_legacy_root(root, filename, directory):
         f.write(xmlstr.encode("ISO-8859-1", errors='xmlcharrefreplace'))
 
 
-def write_duet_vxla_file(sing_it, filename, directory):
-    """Writes the <song>_duet.vxla chart when the UltraStar file splits notes with P1/P2."""
-    if not sing_it.get("is_duet"):
+def write_duet_vxla_file(sing_it, filename, directory, coop_for_solo=False):
+    """Writes the <song>_duet.vxla chart the game loads in duet mode.
+
+    Duets split the notes by their P1/P2 markers. With coop_for_solo, songs without
+    both singers get the whole song in both tracks: leaving the chart out makes the
+    game crash as soon as duet mode is selected.
+    """
+    player_one = [n for n in sing_it["notes"] if n.get("player", 0) != 2]
+    player_two = [n for n in sing_it["notes"] if n.get("player", 0) == 2]
+    if not sing_it.get("is_duet") and not coop_for_solo:
         return False
+    if not player_one:
+        return False
+    if not player_two:
+        player_two = player_one
 
     root = ET.Element("AnnotationFile", version=VXLA_LEGACY_VERSION)
 
     def layer(name, datatype="STRING"):
         return ET.SubElement(root, "IntervalLayer", datatype=datatype, name=name,
                              units="", description="")
-
-    player_one = [n for n in sing_it["notes"] if n.get("player", 0) != 2]
-    player_two = [n for n in sing_it["notes"] if n.get("player", 0) == 2]
-    if not player_one or not player_two:
-        return False
 
     doc = layer("challenge")
     ET.SubElement(doc, "Interval",
