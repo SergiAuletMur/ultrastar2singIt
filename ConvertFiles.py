@@ -546,6 +546,9 @@ def get_required_files(name_id: str, output_format: str, song_dir: Path) -> list
         files.append(song_dir / (name_id + '.mp4'))
         files.append(song_dir / (name_id + '_InGameLoading.png'))
         files.append(song_dir / (name_id + '_long.png'))
+        # the game loads the duet chart in duet mode, a song without it makes the game crash
+        files.append(song_dir / (name_id + '_duet.vxla'))
+        files.append(song_dir / (name_id + '_duet.png'))
     elif output_format == JSON_FORMAT:
         files.append(song_dir / (name_id + '.bk2'))
     return files
