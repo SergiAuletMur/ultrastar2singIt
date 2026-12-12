@@ -612,6 +612,12 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
 
             # some songs also have a duet txt file containing '[MULTI]' in its name, alphabetically we want the last one
             txt_data = UltrastarToSingit.parse_file(files_txt[-1])
+            if str(txt_data.get('RELATIVE', '')).strip().lower() in ('yes', 'true', '1'):
+                # relative beats need a different time base, converting them would ship an out-of-sync song
+                logger.error(f"Skipping '{dir_long_name}': #RELATIVE:yes files are not supported")
+                if progress_callback:
+                    progress_callback(song_index + 1, total_song_count)
+                continue
             video_gap = 0
             if 'VIDEOGAP' in txt_data:
                 # how many seconds the song is out of sync with the video
