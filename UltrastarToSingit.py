@@ -615,7 +615,8 @@ def _legacy_note_pitch(value):
 
 def _note_lyric(value):
     parts = value.split(".", 1)
-    return parts[1] if len(parts) == 2 else ""
+    lyric = parts[1] if len(parts) == 2 else ""
+    return lyric[:-len("#g5")] if lyric.endswith("#g5") else lyric
 
 
 def _write_legacy_vxla_file(sing_it, song_duration):
@@ -696,21 +697,56 @@ def _save_legacy_root(root, filename, directory):
         f.write(xmlstr.encode("ISO-8859-1", errors='xmlcharrefreplace'))
 
 
-def write_duet_vxla_file(sing_it, filename, directory, coop_for_solo=False):
+def _auto_split_duet(sing_it):
+    """Retail duet charts sing the chorus together and alternate the rest phrase by phrase.
+
+    A txt without P1/P2 markers gets the same layout: the notes inside the detected
+    chorus segments (sing_it["structure"]) go to both singers and every other page/line
+    alternates between them. Golden notes are only a score bonus, so they are not used
+    here to find the chorus.
+    """
+    pages = sing_it["pages"]
+    chorus = sing_it.get("structure") or []
+    player_one, player_two = [], []
+    current = 2
+    page_index = None
+    page = 0
+    for note in sing_it["notes"]:
+        while page < len(pages) and note["t1"] >= pages[page]["t2"]:
+            page += 1
+        if page != page_index:
+            current = 1 if current == 2 else 2
+            page_index = page
+        middle = note["t1"] + (note["t2"] - note["t1"]) / 2
+        if any(section["t1"] <= middle <= section["t2"] for section in chorus):
+            player_one.append(note)
+            player_two.append(note)
+        elif current == 1:
+            player_one.append(note)
+        else:
+            player_two.append(note)
+    return player_one, player_two
+
+
+def write_duet_vxla_file(sing_it, filename, directory, auto_duet_for_solo=False):
     """Writes the <song>_duet.vxla chart the game loads in duet mode.
 
-    Duets split the notes by their P1/P2 markers. With coop_for_solo, songs without
-    both singers get the whole song in both tracks: leaving the chart out makes the
-    game crash as soon as duet mode is selected.
+    Duets split the notes by their P1/P2 markers. With auto_duet_for_solo, a txt without
+    both singers is split like the retail charts (chorus together, lines alternating):
+    leaving the chart out makes the game crash as soon as duet mode is selected.
     """
     player_one = [n for n in sing_it["notes"] if n.get("player", 0) != 2]
     player_two = [n for n in sing_it["notes"] if n.get("player", 0) == 2]
-    if not sing_it.get("is_duet") and not coop_for_solo:
+    if not sing_it.get("is_duet") and not auto_duet_for_solo:
         return False
-    if not player_one:
+    if not sing_it["notes"]:
         return False
     if not player_two:
-        player_two = player_one
+        player_one, player_two = _auto_split_duet(sing_it)
+        if not player_two:
+            player_two = player_one
+    if not player_one:
+        return False
 
     root = ET.Element("AnnotationFile", version=VXLA_LEGACY_VERSION)
 
