@@ -589,7 +589,8 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
 
             list_in_dir = Path(_input_dir) / dir_long_name
             files_all = [os.fspath(x.name) for x in list_in_dir.iterdir()]
-            files_txt = [x for x in list_in_dir.iterdir() if x.suffix.lower() == SupportedFormats.TXT_EXTENSIONS]
+            files_txt = sorted([x for x in list_in_dir.iterdir() if x.suffix.lower() == SupportedFormats.TXT_EXTENSIONS],
+                               key=lambda p: p.name.lower())
             files_avi = [x for x in list_in_dir.iterdir() if x.suffix.lower() in SupportedFormats.VIDEO_EXTENSIONS]
             files_mp3 = [x for x in list_in_dir.iterdir() if x.suffix.lower() in SupportedFormats.AUDIO_EXTENSIONS]
             files_jpg = [x for x in list_in_dir.iterdir() if x.suffix.lower() in SupportedFormats.IMAGE_EXTENSIONS]
@@ -711,10 +712,16 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
             # UltraStar duets split notes with P1/P2 markers and need their own chart and cover
             duet_vxla_name = name_id + '_duet.vxla'
             duet_png_name = name_id + '_duet.png'
-            if (output_format == XML_FORMAT and sing_it and sing_it.get("is_duet")
-                    and UltrastarToSingit.write_duet_vxla_file(sing_it, duet_vxla_name, os.fspath(list_in_dir))):
-                shutil.copy2(os.fspath(list_in_dir / png_file_name), os.fspath(list_in_dir / duet_png_name))
-                logger.info('created : ' + duet_vxla_name + ' + ' + duet_png_name)
+            duet_generated = False
+            if sing_it and sing_it.get("is_duet"):
+                if output_format != XML_FORMAT:
+                    logger.warning(f"'{dir_long_name}': duets are only supported in the 2022/2023 XML format, converting as solo")
+                elif UltrastarToSingit.write_duet_vxla_file(sing_it, duet_vxla_name, os.fspath(list_in_dir)):
+                    shutil.copy2(os.fspath(list_in_dir / png_file_name), os.fspath(list_in_dir / duet_png_name))
+                    duet_generated = True
+                    logger.info('created : ' + duet_vxla_name + ' + ' + duet_png_name)
+                else:
+                    logger.warning(f"'{dir_long_name}': P1/P2 markers found but only one singer has notes, converting as solo")
 
             # Validate that all required converted files were created successfully
             required = get_required_files(name_id, output_format, list_in_dir)
@@ -759,7 +766,7 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
                 shutil.copy2(os.fspath(list_in_dir / png_in_game_file_name), os.path.join(base_dlc_dir, 'romfs/Songs/backgrounds/Result', png_result_file_name))
                 shutil.copy2(os.fspath(list_in_dir / png_long_file_name), os.path.join(base_dlc_dir, 'romfs/Songs/covers_long'))
                 shutil.copy2(os.fspath(list_in_dir / xml_file_name), os.path.join(base_dlc_dir, 'romfs'))
-                if os.path.exists(os.fspath(list_in_dir / duet_vxla_name)):
+                if duet_generated:
                     os.makedirs(os.path.join(base_dlc_dir, 'romfs/Songs/vxla_duet'), exist_ok=True)
                     shutil.copy2(os.fspath(list_in_dir / duet_vxla_name), os.path.join(base_dlc_dir, 'romfs/Songs/vxla_duet'))
                     shutil.copy2(os.fspath(list_in_dir / duet_png_name), os.path.join(base_dlc_dir, 'romfs/Songs/covers_duet'))
