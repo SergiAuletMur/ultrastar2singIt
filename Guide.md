@@ -44,7 +44,7 @@ My Songs/
 </ol>
 
 ### Duets
-<p>When an UltraStar txt splits its notes between two singers with <code>P1</code>/<code>P2</code> lines (and, if the song came with two txt files, the one with <code>[MULTI]</code> in its name), the converter also writes the duet chart <code>&lt;song&gt;_duet.vxla</code> and its cover <code>&lt;song&gt;_duet.png</code>, so the song can be sung by two players. Songs without those markers are converted as solo songs only.</p>
+<p>Every converted song also gets the duet chart <code>&lt;song&gt;_duet.vxla</code> and its cover <code>&lt;song&gt;_duet.png</code>: the game loads them as soon as duet mode is selected and crashes when they are missing. When the UltraStar txt splits the notes between two singers with <code>P1</code>/<code>P2</code> lines (and, if the song came with two txt files, the one with <code>[MULTI]</code> in its name), each player sings their own part; otherwise both singers sing the whole song.</p>
 
 ### Tweaks
 <ul>
