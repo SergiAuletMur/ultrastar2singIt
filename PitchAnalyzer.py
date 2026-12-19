@@ -52,6 +52,8 @@ def get_txt_pitch_values(txt_data):
                 all_pitches.append(pitch)
             except (ValueError, IndexError):
                 continue
+    if note_count == 0:
+        return {'average': 0, 'min': 0, 'max': 0, 'median': 0}
     average_pitch = int(round(total_pitch / note_count))
     median_pitch = int(round(statistics.median_grouped(all_pitches) if all_pitches else 0))
     min_pitch = min(all_pitches) if all_pitches else 0

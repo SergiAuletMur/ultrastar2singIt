@@ -99,7 +99,7 @@ def strip_accents(s):
                    if unicodedata.category(c) != 'Mn')
 
 def construct_name_id_from_directory_name(dir_long_name) -> str:
-    split_dir_name = dir_long_name.split(' - ')
+    split_dir_name = dir_long_name.split(' - ', 1)
     artist_dir_name = strip_accents(split_dir_name[0])
     title_dir_name = strip_accents(split_dir_name[1])
     artist_caps = [word[0].upper() for word in artist_dir_name.split()]
@@ -235,13 +235,13 @@ class MainWindow(QMainWindow):
 
     def core_id_input_fv(self) -> bool:
         text = self.core_id_input.text().strip()
-        valid = text and re.search(r'[0-F]{16}', text) is not None
+        valid = bool(text) and re.fullmatch(r'[0-9A-Fa-f]{16}', text) is not None
         mark_field_valid(self.core_id_input, valid)
         return valid
 
     def dlc_id_input_fv(self) -> bool:
         text = self.dlc_id_input.text().strip()
-        valid = text and re.search(r'[0-F]{16}', text) is not None
+        valid = bool(text) and re.fullmatch(r'[0-9A-Fa-f]{16}', text) is not None
         mark_field_valid(self.dlc_id_input, valid)
         return valid
 
@@ -565,8 +565,8 @@ class MainWindow(QMainWindow):
             mark_field_valid(self.output_path, False)
             return False
         if os.path.isdir(path):
-            for file_or_folder in os.listdir(path):
-                if os.path.isfile(file_or_folder) or not re.search(r'^[0-9A-F]{16}', file_or_folder):
+            for entry in os.listdir(path):
+                if os.path.isfile(os.path.join(path, entry)) or re.fullmatch(r'[0-9A-F]{16}', entry) is None:
                     #chosen folder contains unknown files or folders, append _Patch subfolder to path and approve
                     self.output_path.setText(os.path.join(path, DEFAULT_OUTPUT_FOLDER_NAME))
                     break
@@ -837,7 +837,8 @@ class MainWindow(QMainWindow):
                                 output_audio_instru_name,
                                 output_image_name, png_in_game_file_name, png_long_file_name,
                                 png_result_file_name, output_txt_name,
-                                output_duet_txt_name, output_duet_image_name],
+                                output_duet_txt_name, output_duet_image_name,
+                                name_id + '_cover.mp4', name_id + '_meta.xml'],
                     "is_cached": cached_video or cached_audio or cached_image or cached_txt,
                 })
 

@@ -114,6 +114,12 @@ def _run_cli():
     if args.songs_tsv_path:
         config.conversion_tweaks.dlc_songs.songs_dlc_tsv_path = args.songs_tsv_path
 
+    # ConvertFiles.main() falls back to the default tweaks unless the tweaks group is enabled
+    tweak_flags = (args.pitch_correction, args.max_video_size, args.still_video, args.no_medley,
+                   args.include_dlc_songs, args.name_txt_path, args.songs_json_path, args.songs_tsv_path)
+    if any(tweak_flags):
+        config.conversion_tweaks.enable = True
+
     ConvertFiles.main(config)
 
 

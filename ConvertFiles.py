@@ -51,6 +51,11 @@ _output_dir = ''
 _input_dir = ''
 
 
+def _is_title_id_name(name: str) -> bool:
+    """Output folders are named after TitleIDs; anything else means the folder is not ours."""
+    return re.fullmatch(r'[0-9A-F]{16}', name) is not None
+
+
 def _init_paths(cfg) -> None:
     """Set module-level tool / folder paths from the resolved config."""
     global _ffmpeg_path, _ffprobe_path, _rad_path, _output_dir, _input_dir
@@ -71,8 +76,8 @@ def _init_paths(cfg) -> None:
     _input_dir = str(cfg.folders.input) if cfg.folders.input else os.getcwd()
     _output_dir = str(cfg.folders.output) if cfg.folders.output else os.path.join(os.getcwd(), '_Patch')
     if os.path.isdir(_output_dir):
-        for file_or_folder in os.listdir(_output_dir):
-            if os.path.isfile(file_or_folder) or not re.search(r'^[0-9A-F]{16}', file_or_folder):
+        for entry in os.listdir(_output_dir):
+            if os.path.isfile(os.path.join(_output_dir, entry)) or not _is_title_id_name(entry):
                 # chosen folder contains unknown files or folders, append _Patch subfolder to path and approve
                 _output_dir = os.path.join(_output_dir, "_Patch")
                 break
@@ -148,7 +153,7 @@ def rename_folders_physically():
 
 
 def construct_name_id_from_directory_name(dir_long_name) -> str:
-    split_dir_name = dir_long_name.split(' - ')
+    split_dir_name = dir_long_name.split(' - ', 1)
     artist_dir_name = strip_accents(split_dir_name[0])
     title_dir_name = strip_accents(split_dir_name[1])
     artist_caps = [word[0].upper() for word in artist_dir_name.split()]
@@ -170,7 +175,8 @@ def find_folders_to_convert():
     return sorted(dir_to_convert, key=str.lower)
 
 
-def delete_output_folder():
+def delete_output_folder() -> bool:
+    """Removes the output folder; returns False when it could not be fully removed."""
     try:
         if os.path.exists(_output_dir):
             logger.info(f"Removing existing output directory: {_output_dir}")
@@ -178,8 +184,11 @@ def delete_output_folder():
             logger.info("Output directory successfully removed")
     except PermissionError:
         logger.error("Error: Could not delete output folder - permission denied")
+        return False
     except Exception as e:
         logger.error(f"Error deleting output folder: {e}")
+        return False
+    return not os.path.exists(_output_dir)
 
 
 def get_duration(path_to_song):
@@ -410,7 +419,7 @@ def handle_xml_or_json(dlc_id, core_id, json_file_name, list_in_dir, txt_data,
             "artist": artist,
             "title": title,
             "gender": "Both",
-            "year": int(year),
+            "year": int(_song_year(year)),
             "timeless": "",
             "genre": genre,
             "theme": "Love, Deep, Party",
@@ -555,8 +564,20 @@ def add_data_to_name_txt(dlc_id, name_id, output_format, dlc_json_name, cfg):
                     outfile.write(dlc_json_name + '\n')
     # Append song ID for XML format
     if output_format == XML_FORMAT:
-        with _open_with_retry(dest_name_txt, 'a') as outfile:
-            outfile.write(name_id + '\n')
+        _append_line(dest_name_txt, name_id)
+
+
+def _append_line(path: str, line: str) -> None:
+    """Appends a line, adding the missing newline when the file does not end with one."""
+    needs_newline = False
+    if os.path.exists(path) and os.path.getsize(path) > 0:
+        with open(path, 'rb') as f:
+            f.seek(-1, os.SEEK_END)
+            needs_newline = f.read(1) not in (b'\n', b'\r')
+    with _open_with_retry(path, 'a') as outfile:
+        if needs_newline:
+            outfile.write('\n')
+        outfile.write(line + '\n')
 
 
 def get_required_files(name_id: str, output_format: str, song_dir: Path) -> list:
@@ -643,6 +664,8 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
             # Getting info from the text file
             if not files_txt:
                 logger.warning('No ultrastar text file found for ' + dir_long_name + ', skipping')
+                if progress_callback:
+                    progress_callback(song_index + 1, total_song_count)
                 continue
 
             # some songs also have a duet txt file containing '[MULTI]' in its name, alphabetically we want the last one
@@ -836,7 +859,9 @@ def main(cfg=None, stop_event=None, progress_callback=None):
     ignore_medley = bool(cfg.conversion_tweaks.no_medley)
     ignore_video = bool(cfg.conversion_tweaks.still_video)
 
-    delete_output_folder()
+    if not delete_output_folder():
+        raise RuntimeError(f"Could not delete the output folder '{_output_dir}'. "
+                           "Close any program using it and try again.")
     rename_folders_physically()
     dirs_to_convert = find_folders_to_convert()
 
