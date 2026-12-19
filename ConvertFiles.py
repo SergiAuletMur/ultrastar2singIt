@@ -166,7 +166,8 @@ def find_folders_to_convert():
     input_path = Path(_input_dir)
     dir_to_convert = [x.name for x in input_path.iterdir() if x.is_dir()]
     dir_to_convert = [x for x in dir_to_convert if not x.startswith(('_', '.')) and ' - ' in x]
-    return dir_to_convert
+    # stable order keeps the UID assignment in SongsDLC.tsv identical between runs
+    return sorted(dir_to_convert, key=str.lower)
 
 
 def delete_output_folder():
@@ -726,7 +727,7 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
                 split = bool(sing_it.get("is_duet")) and any(n.get("player", 0) == 2 for n in sing_it["notes"])
                 if sing_it.get("is_duet") and not split:
                     logger.warning(f"'{dir_long_name}': P1/P2 markers found but only one singer has notes, splitting the song automatically")
-                logger.info(f'created : {duet_vxla_name} ({"P1/P2 split" if split else "chorus together, lines alternating"}) + {duet_png_name}')
+                logger.info(f'created : {duet_vxla_name} ({"P1/P2 split" if split else "chorus together, blocks alternating"}) + {duet_png_name}')
 
             # Validate that all required converted files were created successfully
             required = get_required_files(name_id, output_format, list_in_dir)

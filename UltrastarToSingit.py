@@ -592,6 +592,14 @@ VXLA_LEGACY_VERSION = '2.0'
 VXLA_MODERN_VERSION = '3.0'
 GOLDEN_NOTE_VALUE = '5'
 
+# Duet auto-split: one singer keeps going until a pause longer than
+# DUET_PHRASE_GAP_FACTOR times the song's short line gaps (at least
+# DUET_MIN_PHRASE_GAP seconds) or until DUET_MAX_BLOCK_LINES lines, the way
+# the retail duet chart trades blocks of one to four lines.
+DUET_MAX_BLOCK_LINES = 4
+DUET_MIN_PHRASE_GAP = 1.0
+DUET_PHRASE_GAP_FACTOR = 1.5
+
 
 def _split_golden_notes(notes):
     """Let's Sing 2022/2023 read golden notes from their own layer, not from a #g5 suffix."""
@@ -698,33 +706,62 @@ def _save_legacy_root(root, filename, directory):
 
 
 def _auto_split_duet(sing_it):
-    """Retail duet charts sing the chorus together and alternate the rest phrase by phrase.
+    """Retail duet charts sing the chorus together and trade the rest in blocks of lines.
 
     A txt without P1/P2 markers gets the same layout: the notes inside the detected
-    chorus segments (sing_it["structure"]) go to both singers and every other page/line
-    alternates between them. Golden notes are only a score bonus, so they are not used
-    here to find the chorus.
+    chorus segments (sing_it["structure"]) go to both singers, and the remaining lines
+    are grouped into blocks that alternate between the singers. A block ends at a pause
+    longer than the song's usual gap between lines, or after DUET_MAX_BLOCK_LINES lines,
+    so a singer takes a whole stanza or a single phrase like in the retail charts. Golden
+    notes are only a score bonus, so they are not used here to find the chorus.
     """
     pages = sing_it["pages"]
     chorus = sing_it.get("structure") or []
-    player_one, player_two = [], []
-    current = 2
-    page_index = None
+
+    lines = []
     page = 0
     for note in sing_it["notes"]:
         while page < len(pages) and note["t1"] >= pages[page]["t2"]:
             page += 1
-        if page != page_index:
-            current = 1 if current == 2 else 2
-            page_index = page
+        if not lines or lines[-1]["page"] != page:
+            lines.append({"page": page, "notes": [], "sung": []})
         middle = note["t1"] + (note["t2"] - note["t1"]) / 2
-        if any(section["t1"] <= middle <= section["t2"] for section in chorus):
-            player_one.append(note)
-            player_two.append(note)
-        elif current == 1:
-            player_one.append(note)
-        else:
-            player_two.append(note)
+        in_chorus = any(section["t1"] <= middle <= section["t2"] for section in chorus)
+        lines[-1]["notes"].append((note, in_chorus))
+        if not in_chorus:
+            lines[-1]["sung"].append(note)
+
+    sung_lines = [line for line in lines if line["sung"]]
+    gaps = [max(0.0, min(n["t1"] for n in nxt["sung"]) - max(n["t2"] for n in prev["sung"]))
+            for prev, nxt in zip(sung_lines, sung_lines[1:])]
+    phrase_gap = DUET_MIN_PHRASE_GAP
+    if len(gaps) >= 4:
+        phrase_gap = max(DUET_MIN_PHRASE_GAP,
+                         DUET_PHRASE_GAP_FACTOR * sorted(gaps)[len(gaps) // 4])
+
+    blocks = []
+    block = []
+    for index, line in enumerate(sung_lines):
+        if block and (len(block) >= DUET_MAX_BLOCK_LINES or gaps[index - 1] >= phrase_gap):
+            blocks.append(block)
+            block = []
+        block.append(line)
+    if block:
+        blocks.append(block)
+
+    singer = 1
+    for block in blocks:
+        for line in block:
+            line["singer"] = singer
+        singer = 1 if singer == 2 else 2
+
+    player_one, player_two = [], []
+    for line in lines:
+        for note, in_chorus in line["notes"]:
+            if in_chorus or line.get("singer") == 1:
+                player_one.append(note)
+            if in_chorus or line.get("singer") == 2:
+                player_two.append(note)
     return player_one, player_two
 
 
@@ -732,7 +769,7 @@ def write_duet_vxla_file(sing_it, filename, directory, auto_duet_for_solo=False)
     """Writes the <song>_duet.vxla chart the game loads in duet mode.
 
     Duets split the notes by their P1/P2 markers. With auto_duet_for_solo, a txt without
-    both singers is split like the retail charts (chorus together, lines alternating):
+    both singers is split like the retail charts (chorus together, blocks alternating):
     leaving the chart out makes the game crash as soon as duet mode is selected.
     """
     player_one = [n for n in sing_it["notes"] if n.get("player", 0) != 2]
