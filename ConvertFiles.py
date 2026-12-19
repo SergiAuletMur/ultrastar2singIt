@@ -370,6 +370,30 @@ def match_genre(txt_data):
     return 'Pop'
 
 
+def _song_year(year):
+    """Retail rows and the meta xml expect a plain year; txt files carry anything."""
+    match = re.search(r'\d{4}', str(year))
+    return match.group(0) if match else '2000'
+
+
+def _existing_dlc_song_ids(cfg):
+    """Ids already listed by the DLC files kept with 'Include the songs from the DLC'."""
+    if not bool(cfg.conversion_tweaks.dlc_songs.include):
+        return set()
+    ids = set()
+    name_txt_path = str(cfg.conversion_tweaks.dlc_songs.name_txt_path) if not _is_blank(cfg.conversion_tweaks.dlc_songs.name_txt_path) else None
+    if name_txt_path and os.path.exists(name_txt_path):
+        with open(name_txt_path, 'r', encoding='utf-8', errors='ignore') as f:
+            ids.update(line.strip() for line in f if line.strip())
+    tsv_path = str(cfg.conversion_tweaks.dlc_songs.songs_dlc_tsv_path) if not _is_blank(cfg.conversion_tweaks.dlc_songs.songs_dlc_tsv_path) else None
+    if tsv_path and os.path.exists(tsv_path):
+        with open(tsv_path, 'r', newline='', encoding='utf-8', errors='ignore') as f:
+            for row in csv.DictReader(f, delimiter='\t'):
+                if row.get('ID'):
+                    ids.add(row['ID'].strip())
+    return ids
+
+
 def handle_xml_or_json(dlc_id, core_id, json_file_name, list_in_dir, txt_data,
                        name_id, output_format, xml_file_name, cfg):
     title = txt_data.get('TITLE', 'title')
@@ -405,7 +429,7 @@ def create_meta_xml(uid, artist, genre, list_in_dir, name_id, title, xml_file_na
     Et.SubElement(root, "Uid").text = str(uid)
     Et.SubElement(root, "Artist").text = artist
     Et.SubElement(root, "Title").text = title
-    Et.SubElement(root, "Year").text = year
+    Et.SubElement(root, "Year").text = _song_year(year)
     Et.SubElement(root, "Ratio").text = "Ratio_16_9"
     Et.SubElement(root, "Difficulty").text = "Difficulty0"
     Et.SubElement(root, "Feat")
@@ -477,7 +501,7 @@ def add_data_to_songsdlc_tsv(core_id, artist, name_id, title, year, cfg):
         new_row['ID'] = name_id
         new_row['ARTIST'] = artist
         new_row['TITLE'] = title
-        new_row['YEAR'] = str(int(year))
+        new_row['YEAR'] = _song_year(year)
         new_row['DIFFICULTY'] = '0'
         new_row['SKU_INT'] = 'x'
         new_row['SKU_FR'] = 'x'
@@ -499,7 +523,7 @@ def add_data_to_songsdlc_tsv(core_id, artist, name_id, title, year, cfg):
         new_row['ID'] = name_id
         new_row['ARTIST'] = artist
         new_row['TITLE'] = title
-        new_row['YEAR'] = str(int(year))
+        new_row['YEAR'] = _song_year(year)
         rows.append(new_row)
 
     with _open_with_retry(dest_songs_dlc, 'w', newline='') as f:
@@ -577,6 +601,7 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
 
     json_file_name = (dlc_json_name + '.json') if dlc_json_name else None
     total_song_count = len(dirs_to_convert)
+    seen_song_ids = _existing_dlc_song_ids(cfg)
 
     for song_index, dir_long_name in enumerate(dirs_to_convert):
         if stop_event and stop_event.is_set():
@@ -590,6 +615,11 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
 
             name_id = construct_name_id_from_directory_name(dir_long_name)
             logger.info(name_id)
+            if name_id in seen_song_ids:
+                logger.error(f"Skipping '{dir_long_name}': song id '{name_id}' is already used by another song")
+                if progress_callback:
+                    progress_callback(song_index + 1, total_song_count)
+                continue
 
             list_in_dir = Path(_input_dir) / dir_long_name
             files_all = [os.fspath(x.name) for x in list_in_dir.iterdir()]
@@ -738,13 +768,6 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
                     progress_callback(song_index + 1, total_song_count)
                 continue
 
-            # Handle name.txt
-            add_data_to_name_txt(dlc_id, name_id, output_format, dlc_json_name, cfg)
-
-            # Handle SongsDLC.tsv for XML format, or json file for JSON format
-            handle_xml_or_json(dlc_id, core_id, json_file_name, list_in_dir, txt_data,
-                               name_id, output_format, xml_file_name, cfg)
-
             # creating the folder structure if not already present
             base_dlc_dir = os.path.join(_output_dir, dlc_id)
             os.makedirs(os.path.join(base_dlc_dir, 'romfs/Songs/audio'), exist_ok=True)
@@ -771,11 +794,20 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
                 shutil.copy2(os.fspath(list_in_dir / png_in_game_file_name), os.path.join(base_dlc_dir, 'romfs/Songs/backgrounds/InGameLoading'))
                 shutil.copy2(os.fspath(list_in_dir / png_in_game_file_name), os.path.join(base_dlc_dir, 'romfs/Songs/backgrounds/Result', png_result_file_name))
                 shutil.copy2(os.fspath(list_in_dir / png_long_file_name), os.path.join(base_dlc_dir, 'romfs/Songs/covers_long'))
-                shutil.copy2(os.fspath(list_in_dir / xml_file_name), os.path.join(base_dlc_dir, 'romfs'))
                 if duet_generated:
                     os.makedirs(os.path.join(base_dlc_dir, 'romfs/Songs/vxla_duet'), exist_ok=True)
                     shutil.copy2(os.fspath(list_in_dir / duet_vxla_name), os.path.join(base_dlc_dir, 'romfs/Songs/vxla_duet'))
                     shutil.copy2(os.fspath(list_in_dir / duet_png_name), os.path.join(base_dlc_dir, 'romfs/Songs/covers_duet'))
+
+            # SongsDLC.tsv / json row and meta xml once every file is in place
+            handle_xml_or_json(dlc_id, core_id, json_file_name, list_in_dir, txt_data,
+                               name_id, output_format, xml_file_name, cfg)
+            if output_format == XML_FORMAT:
+                shutil.copy2(os.fspath(list_in_dir / xml_file_name), os.path.join(base_dlc_dir, 'romfs'))
+
+            # name.txt goes last: a song that failed halfway must not stay listed
+            add_data_to_name_txt(dlc_id, name_id, output_format, dlc_json_name, cfg)
+            seen_song_ids.add(name_id)
 
             if progress_callback:
                 progress_callback(song_index + 1, total_song_count)
