@@ -13,4 +13,6 @@ AGENTS.md
 !data/**
 !assets/
 !assets/**
+!tests/
+!tests/**
 **/__pycache__/
