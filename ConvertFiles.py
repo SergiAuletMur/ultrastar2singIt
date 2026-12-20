@@ -825,7 +825,7 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
             duet_generated = False
             feat_generated = False
             # a real duet needs notes for both players, otherwise both singers take the whole song
-            split = bool(sing_it and sing_it.get("is_duet")) and any(n.get("player", 0) == 2 for n in sing_it["notes"])
+            split = bool(sing_it and sing_it.get("is_duet")) and any(n.get("player", 0) in (2, 3) for n in sing_it["notes"])
             if sing_it and sing_it.get("is_duet") and not split:
                 logger.warning(f"'{dir_long_name}': P1/P2 markers found but only one singer has notes, splitting the song automatically")
             if output_format == XML_FORMAT:

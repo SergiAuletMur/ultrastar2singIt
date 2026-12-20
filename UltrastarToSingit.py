@@ -17,7 +17,7 @@ from bs4 import BeautifulSoup
 XML = 'xml'
 JSON = 'json'
 
-DUET_MARKER = re.compile(r'^P\s?[12]$')
+DUET_MARKER = re.compile(r'^P\s?[123]$')
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +78,7 @@ def parse_file(filename):
                 continue
             marker = line.strip().upper()
             if DUET_MARKER.match(marker):
-                # UltraStar duets: a P1/P2 line sends every following note to that player
+                # UltraStar duets: a P1/P2/P3 line sends every following note to that player (P3: both)
                 current_player = int(marker[-1])
                 data["is_duet"] = True
                 continue
@@ -782,7 +782,7 @@ def _auto_split_duet(sing_it):
 def _duet_players(sing_it):
     """P1/P2 notes from the txt markers, or the retail-style auto split when a singer is empty."""
     player_one = [n for n in sing_it["notes"] if n.get("player", 0) != 2]
-    player_two = [n for n in sing_it["notes"] if n.get("player", 0) == 2]
+    player_two = [n for n in sing_it["notes"] if n.get("player", 0) in (2, 3)]
     if not player_one or not player_two:
         player_one, player_two = _auto_split_duet(sing_it)
         if not player_two:
