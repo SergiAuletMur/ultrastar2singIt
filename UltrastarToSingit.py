@@ -669,8 +669,8 @@ def _write_legacy_vxla_file(sing_it, song_duration):
 
 
 def _write_modern_vxla_file(sing_it, song_duration):
-    # 2024+ layout of the published 3.0 charts: segments, pages, lyrics and notes_full,
-    # lyrics aligned with the notes, no language layer.
+    # 2024+ layout of the published 3.0 charts: segments, pages, lyrics, notes_full
+    # (aligned with the notes) and the language layer last.
     root = ET.Element("AnnotationFile", version=VXLA_MODERN_VERSION)
 
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="segments")
@@ -687,6 +687,9 @@ def _write_modern_vxla_file(sing_it, song_duration):
 
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="notes_full")
     write_intervals(sing_it["notes"], doc)
+
+    doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="language")
+    ET.SubElement(doc, "Interval", t1="0.000", t2="{0:.3f}".format(song_duration), value="english")
     return root
 
 
@@ -845,7 +848,7 @@ def write_duet_vxla_file(sing_it, filename, directory, auto_duet_for_solo=False)
     return True
 
 
-def write_feat_vxla_file(sing_it, filename, directory, auto_duet_for_solo=False):
+def write_feat_vxla_file(sing_it, filename, directory, auto_duet_for_solo=False, song_duration=None):
     """Writes the <song>_feat.vxla 3.0 chart the 2024+ games load from Songs/vxla_feat.
 
     Same split as the 2022/2023 duet chart: P1 goes to lyrics/notes_full and P2 to
@@ -885,6 +888,12 @@ def write_feat_vxla_file(sing_it, filename, directory, auto_duet_for_solo=False)
 
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="notes2_full")
     write_intervals(player_two, doc)
+
+    if song_duration is None:
+        spans = [n["t2"] for n in sing_it["notes"]] + [p["t2"] for p in sing_it["pages"]]
+        song_duration = max(spans) if spans else 0.0
+    doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="language")
+    ET.SubElement(doc, "Interval", t1="0.000", t2="{0:.3f}".format(song_duration), value="english")
 
     _save_modern_root(root, filename, directory)
     return True

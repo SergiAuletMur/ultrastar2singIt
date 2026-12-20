@@ -376,7 +376,30 @@ def match_genre(txt_data):
     for g in MUSIC_GENRE_LIST:
         if g.lower() in genre_raw:
             return g
+    if 'hip' in genre_raw and 'hop' in genre_raw:
+        return 'Rap'
     return 'Pop'
+
+
+def _modern_genre(genre):
+    """Let's Sing 2024+ json has no Rap genre: the retail files call it HipHop."""
+    return 'HipHop' if genre == 'Rap' else genre
+
+
+LANGUAGE_ALIASES = {'english': 'English', 'spanish': 'Spanish', 'español': 'Spanish', 'espanol': 'Spanish',
+                    'french': 'French', 'français': 'French', 'francais': 'French',
+                    'german': 'German', 'deutsch': 'German', 'korean': 'Korean'}
+
+
+def _song_language(txt_data):
+    """The json language must be one the game knows; a missing value breaks the song list."""
+    raw = str(txt_data.get('LANGUAGE', '') or '').strip().lower()
+    if not raw:
+        return 'English'
+    for alias, language in LANGUAGE_ALIASES.items():
+        if alias in raw:
+            return language
+    return 'Other'
 
 
 def _song_year(year):
@@ -444,10 +467,10 @@ def handle_xml_or_json(dlc_id, core_id, json_file_name, list_in_dir, txt_data,
             "artist": artist,
             "title": title,
             "gender": "Both",
-            "language": "",
+            "language": _song_language(txt_data),
             "year": int(_song_year(year)),
             "timeless": "",
-            "genre": genre,
+            "genre": _modern_genre(genre),
             "theme": "Love, Deep, Party",
             "difficulty": "VeryEasy",
             "coopfriendly": "Coop",
@@ -810,7 +833,8 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
                     shutil.copy2(os.fspath(list_in_dir / png_file_name), os.fspath(list_in_dir / duet_png_name))
                     duet_generated = True
                     logger.info(f'created : {duet_vxla_name} ({"P1/P2 split" if split else "chorus together, blocks alternating"}) + {duet_png_name}')
-            elif sing_it and UltrastarToSingit.write_feat_vxla_file(sing_it, feat_vxla_name, os.fspath(list_in_dir), auto_duet_for_solo=True):
+            elif sing_it and UltrastarToSingit.write_feat_vxla_file(sing_it, feat_vxla_name, os.fspath(list_in_dir),
+                                                                    auto_duet_for_solo=True, song_duration=song_duration):
                 feat_generated = True
                 logger.info(f'created : {feat_vxla_name} ({"P1/P2 split" if split else "chorus together, blocks alternating"})')
 
