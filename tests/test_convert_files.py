@@ -349,17 +349,40 @@ class RobustnessTest(unittest.TestCase):
         with open(path) as f:
             self.assertEqual(f.read().splitlines(), ['OldSong', 'TAsong'])
 
-    def test_bink_command_matches_the_deluxe_syntax(self):
+    def test_bink_encodes_from_a_plain_temp_folder(self):
         calls = []
+
+        def fake_run(args, **kw):
+            calls.append(args)
+            write_bytes(args[3], b'x' * ConvertFiles.MIN_VALID_BK2_BYTES)
+            return mock.Mock()
+
+        src_dir = os.path.join(self.tmp.name, 'My Songs with spaces')
+        os.makedirs(src_dir)
+        src = os.path.join(src_dir, 'Song - Test.webm')
+        write_bytes(src, b'video')
         with mock.patch.object(ConvertFiles, '_rad_path', 'radvideo64.exe'), \
-             mock.patch.object(ConvertFiles.subprocess, 'run', lambda args, **kw: calls.append(args)):
-            ConvertFiles.create_video_bink('in.mp4', Path(self.tmp.name), 'X.bk2', None)
-            ConvertFiles.create_video_bink('in.mp4', Path(self.tmp.name), 'X.bk2', 37)
-        self.assertEqual(calls[0][2:], ['in.mp4', os.path.join(self.tmp.name, 'X.bk2'), '/V200', '/(1280',
-                                        '/)720', '/L-1', '/D100', '/#'])
+             mock.patch.object(ConvertFiles.subprocess, 'run', fake_run):
+            ok = ConvertFiles.create_video_bink(src, Path(self.tmp.name), 'X.bk2', None)
+            ok2 = ConvertFiles.create_video_bink(src, Path(self.tmp.name), 'Y.bk2', 37)
+        self.assertTrue(ok)
+        self.assertTrue(ok2)
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp.name, 'X.bk2')))
+        args = calls[0]
+        self.assertEqual(os.path.basename(args[2]), 'input.webm')
+        self.assertEqual(os.path.basename(args[3]), 'output.bk2')
+        self.assertEqual(args[4:], ['/V200', '/(1280', '/)720', '/L-1', '/D100', '/#'])
         self.assertIn('/D37', calls[1])
-        for args in calls:
-            self.assertFalse(any(a.startswith('/Q') for a in args))
+        self.assertNotIn('My Songs with spaces', args[2])
+
+    def test_bink_failure_does_not_create_the_bk2(self):
+        src = os.path.join(self.tmp.name, 'in.mp4')
+        write_bytes(src, b'video')
+        with mock.patch.object(ConvertFiles, '_rad_path', 'radvideo64.exe'), \
+             mock.patch.object(ConvertFiles.subprocess, 'run', lambda args, **kw: mock.Mock()):
+            ok = ConvertFiles.create_video_bink(src, Path(self.tmp.name), 'X.bk2', 100)
+        self.assertFalse(ok)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, 'X.bk2')))
 
     def test_json_genre_maps_rap_to_hiphop(self):
         self.assertEqual(ConvertFiles.match_genre({'GENRE': 'Hip-Hop'}), 'Rap')
