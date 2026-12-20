@@ -1378,7 +1378,7 @@ class MainWindow(QMainWindow):
             "still_video": self.still_video_checkbox.isChecked(),
         }
 
-        user_path = Path('.') / 'config.yml'
+        user_path = app_dir() / 'config.yml'  # load_config() reads it from the app folder
         with open(user_path, 'w', encoding='utf-8') as f:
             yaml.dump(config_dict, f, default_flow_style=False, allow_unicode=True)
         self.cfg = load_config()

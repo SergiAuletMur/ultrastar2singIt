@@ -37,9 +37,11 @@ replacements = {
 def log_debug(msg):
     logger.debug(msg)
 
-def normalize_text(text):
+def normalize_text(text, keep_accents=False):
     for old, new in replacements.items():
         text = text.replace(old, new)
+    if keep_accents:
+        return text
     return ''.join(c for c in unicodedata.normalize('NFD', text)
                    if unicodedata.category(c) != 'Mn')
 
@@ -54,8 +56,14 @@ def normalize_for_url(text):
     return text
 
 def detect_encoding(filename):
+    # a 4 KB sample missed accents appearing later in the file: decode them with the wrong table
     with open(filename, 'rb') as f:
-        rawdata = f.read(4096)
+        rawdata = f.read()
+    try:
+        rawdata.decode('utf-8-sig')
+        return 'utf-8-sig'
+    except UnicodeDecodeError:
+        pass
     result = chardet.detect(rawdata)
     return result['encoding'] or 'utf-8'
 
@@ -74,7 +82,8 @@ def parse_file(filename):
             if line.startswith("#"):
                 p = line.split(":", 1)
                 if len(p) == 2:
-                    data[p[0][1:]] = p[1]
+                    # tags are case-insensitive: some txt files write #bpm: instead of #BPM:
+                    data[p[0][1:].strip().upper()] = p[1].strip()
                 continue
             marker = line.strip().upper()
             if DUET_MARKER.match(marker):
@@ -83,6 +92,10 @@ def parse_file(filename):
                 data["is_duet"] = True
                 continue
             note_arr = line.split(" ", 4)
+            if note_arr[0] in (":", "*", "F", "R", "G") and len(note_arr) < 4:
+                continue  # corrupt note line without a pitch
+            if len(note_arr) < 5:
+                note_arr += [""] * (5 - len(note_arr))  # ': beat length pitch' lines have no lyric
             note_arr.append(current_player)
             data["notes"].append(note_arr)
     return data
@@ -158,7 +171,7 @@ def merge_intervals(intervals):
     merged.append(current_interval)
     return merged
 
-def map_data(us_data, song_duration, pitch_corr, input_file_name, ignore_medley=False):
+def map_data(us_data, song_duration, pitch_corr, input_file_name, ignore_medley=False, keep_accents=False):
     sing_it = {"text": [], "notes": [], "pages": [], "structure": [],
                "is_duet": bool(us_data.get("is_duet")), "language": _vxla_language(us_data)}
     bpm = float(us_data["BPM"].replace(',', '.'))
@@ -181,7 +194,7 @@ def map_data(us_data, song_duration, pitch_corr, input_file_name, ignore_medley=
         if note[0] in [':', '*', 'F', 'R', 'G']:
             start = float(note[1]) * 60 / bpm / 4 + gap + video_gap
             end = start + float(note[2]) * 60 / bpm / 4
-            lyric_text = normalize_text(note[4])
+            lyric_text = normalize_text(note[4], keep_accents=keep_accents) if len(note) > 4 else ""
             
             if lyric_text.strip() != "~": # if the lyric is just a tilde, don't add it to on-screen lyrics
                 final_lyric = lyric_text.replace('~', '') # tildes in the middle of bottom lyrics are ugly
@@ -218,6 +231,9 @@ def map_data(us_data, song_duration, pitch_corr, input_file_name, ignore_medley=
                 if " " in lyric_text and us_data['lyrics_map_list']:
                     if not us_data['lyrics_map_list'][-1]['lyrics'].endswith(" "):
                         us_data['lyrics_map_list'][-1]['lyrics'] += " "
+                # the space of a held note (~ ) ends the word in the shown lyrics too
+                if " " in lyric_text and sing_it["text"] and not sing_it["text"][-1]["value"].endswith(" "):
+                    sing_it["text"][-1]["value"] += " "
                 previous_line = note
 
             pitch = int(note[3])
@@ -960,6 +976,7 @@ def main(input_file_name, song_duration, pitch_corr=0, s='', directory='', outpu
     us_data = parse_file(input_file_name)
     output_file = s if s else re.sub('[^A-Za-z0-9]+', '', us_data.get("TITLE", "Song"))
     
-    sing_it = map_data(us_data, song_duration, pitch_corr, input_file_name=input_file_name, ignore_medley=ignore_medley)
+    sing_it = map_data(us_data, song_duration, pitch_corr, input_file_name=input_file_name, ignore_medley=ignore_medley,
+                       keep_accents=(output_type == JSON))
     write_vxla_file(sing_it, output_file + '.vxla', directory=directory, song_duration=song_duration, output_type=output_type)
     return sing_it

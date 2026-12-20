@@ -468,7 +468,7 @@ def _existing_dlc_song_ids(cfg):
     json_path = str(cfg.conversion_tweaks.dlc_songs.songs_json_path) if not _is_blank(cfg.conversion_tweaks.dlc_songs.songs_json_path) else None
     if json_path and os.path.exists(json_path):
         try:
-            with open(json_path, 'r', encoding='utf-8') as f:
+            with open(json_path, 'r', encoding='utf-8-sig') as f:
                 data = json.load(f)
             ids.update(str(song['id']).strip() for song in data.get('songs', []) if song.get('id'))
         except (ValueError, KeyError, TypeError):
@@ -484,7 +484,7 @@ def _existing_output_song_ids(dlc_id: str, output_format: str, dlc_json_name: st
         json_path = os.path.join(romfs_dir, dlc_json_name + '.json')
         if os.path.exists(json_path):
             try:
-                with open(json_path, 'r', encoding='utf-8') as f:
+                with open(json_path, 'r', encoding='utf-8-sig') as f:
                     ids.update(str(song['id']) for song in json.load(f).get('songs', []) if song.get('id'))
             except (ValueError, KeyError, TypeError):
                 pass
@@ -494,6 +494,17 @@ def _existing_output_song_ids(dlc_id: str, output_format: str, dlc_json_name: st
             with open(name_txt, 'r', encoding='utf-8', errors='ignore') as f:
                 ids.update(line.strip() for line in f if line.strip())
     return ids
+
+
+def _source_files(candidates, name_id):
+    """Source files for the conversion, originals first: the converted files live in the same
+    song folder with the song id as name and must not be taken for sources."""
+    generated = {name_id + '.ogg', name_id + '_preview.ogg', name_id + '_instru.ogg',
+                 name_id + '.mp4', name_id + '_cover.mp4', name_id + '.bk2',
+                 name_id + '.png', name_id + '_long.png', name_id + '_InGameLoading.png',
+                 name_id + '_Result.png', name_id + '_duet.png'}
+    originals = sorted((f for f in candidates if f.name not in generated), key=lambda p: p.name.lower())
+    return originals or sorted(candidates, key=lambda p: p.name.lower())
 
 
 def _sorted_txt_files(list_in_dir):
@@ -564,13 +575,13 @@ def add_song_to_json(dlc_id, json_file_name, song_data, cfg):
     dest_json_file = os.path.join(dlc_romfs_dir, json_file_name)
 
     if os.path.exists(dest_json_file):
-        with open(dest_json_file, 'r', encoding='utf-8') as f:
+        with open(dest_json_file, 'r', encoding='utf-8-sig') as f:
             data = json.load(f)
     else:
         if include_dlc and source_json and os.path.exists(source_json):
             shutil.copy2(source_json, dest_json_file)
             _prepare_writable(dest_json_file)
-            with open(dest_json_file, 'r', encoding='utf-8') as f:
+            with open(dest_json_file, 'r', encoding='utf-8-sig') as f:
                 data = json.load(f)
         else:
             data = {"name": json_file_name.split('_')[1].split('.')[0].capitalize(), "songs": []}
@@ -762,9 +773,12 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
             list_in_dir = Path(_input_dir) / dir_long_name
             files_all = [os.fspath(x.name) for x in list_in_dir.iterdir()]
             files_txt = _sorted_txt_files(list_in_dir)
-            files_avi = [x for x in list_in_dir.iterdir() if x.suffix.lower() in SupportedFormats.VIDEO_EXTENSIONS]
-            files_mp3 = [x for x in list_in_dir.iterdir() if x.suffix.lower() in SupportedFormats.AUDIO_EXTENSIONS]
-            files_jpg = [x for x in list_in_dir.iterdir() if x.suffix.lower() in SupportedFormats.IMAGE_EXTENSIONS]
+            files_avi = _source_files([x for x in list_in_dir.iterdir()
+                                       if x.suffix.lower() in SupportedFormats.VIDEO_EXTENSIONS], name_id)
+            files_mp3 = _source_files([x for x in list_in_dir.iterdir()
+                                       if x.suffix.lower() in SupportedFormats.AUDIO_EXTENSIONS], name_id)
+            files_jpg = _source_files([x for x in list_in_dir.iterdir()
+                                       if x.suffix.lower() in SupportedFormats.IMAGE_EXTENSIONS], name_id)
 
             output_video_file_name = name_id + '.mp4' if output_format == XML_FORMAT else name_id + '.bk2'
             png_file_name = name_id + '.png'
@@ -816,7 +830,8 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
                         logger.info(str(file))
                         temp_mp4_name = name_id + '.mp4'
                         temp_mp4_file = list_in_dir / temp_mp4_name
-                        if file.suffix.lower() in ('.avi', '.divx', '.mp4', '.flv', '.mkv', '.webm'):
+                        if file.suffix.lower() in ('.avi', '.divx', '.mp4', '.flv', '.mkv', '.webm',
+                                                   '.mpeg', '.mpg', '.m4v', '.mov'):
                             if not temp_mp4_file.exists():
                                 create_video(file, list_in_dir, temp_mp4_name, target_bitrate_kbps)
 
