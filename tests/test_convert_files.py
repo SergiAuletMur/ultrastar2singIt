@@ -99,12 +99,15 @@ class ConvertFilesTest(unittest.TestCase):
     def still_video(files_jpg, files_txt, list_in_dir, output_mp4_file_name, song_duration, txt_data):
         write_bytes(os.path.join(list_in_dir, output_mp4_file_name), b'still')
 
-    def run_conversion(self):
+    def run_conversion(self, incremental=False):
         cfg = load_default_config()
         cfg.folders.input = self.input_dir
         cfg.folders.output = self.output_dir
         cfg.dlc.id = DLC_ID
         cfg.core.id = CORE_ID
+        if incremental:
+            cfg.conversion_tweaks.enable = True
+            cfg.conversion_tweaks.incremental = True
         ConvertFiles.main(cfg)
 
     def name_txt_ids(self):
@@ -178,6 +181,14 @@ class ConvertFilesTest(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(romfs, 'Songs', 'vxla', song_id + '.vxla')), song_id)
             self.assertTrue(os.path.isfile(os.path.join(romfs, 'Songs', 'audio', song_id + '.ogg')), song_id)
 
+    def test_incremental_keeps_the_converted_songs_and_adds_the_new_one(self):
+        make_song(self.input_dir, 'Test Artist - First Song')
+        self.run_conversion()
+        make_song(self.input_dir, 'Test Artist - Second Song')
+        self.run_conversion(incremental=True)
+        self.assertEqual(self.name_txt_ids(), ['TAfirstsong', 'TAsecondsong'])
+        self.assertEqual([r['ID'] for r in self.tsv_rows()], ['TAfirstsong', 'TAsecondsong'])
+
     def test_song_without_txt_still_reports_progress(self):
         make_song(self.input_dir, 'Test Artist - Good Song')
         os.makedirs(os.path.join(self.input_dir, 'Test Artist - No Txt'))
@@ -240,14 +251,32 @@ class JsonConversionTest(unittest.TestCase):
     def bink(file, list_in_dir, output_video_file_name, compression_percentage, duration=None, max_size_mb=None):
         write_bytes(os.path.join(os.fspath(list_in_dir), output_video_file_name), b'bk2')
 
-    def run_conversion(self):
+    def run_conversion(self, incremental=False):
         cfg = load_default_config()
         cfg.folders.input = self.input_dir
         cfg.folders.output = self.output_dir
         cfg.dlc.id = JSON_DLC_ID
         cfg.core.id = ''
         cfg.dlc.json_name = ''
+        if incremental:
+            cfg.conversion_tweaks.enable = True
+            cfg.conversion_tweaks.incremental = True
         ConvertFiles.main(cfg)
+
+    def test_incremental_keeps_the_converted_songs_and_adds_the_new_one(self):
+        first = make_song(self.input_dir, 'Test Artist - First Song')
+        self.run_conversion()
+        romfs = os.path.join(self.output_dir, JSON_DLC_ID, 'romfs')
+        vxla = os.path.join(romfs, 'Songs', 'vxla', first + '.vxla')
+        vxla_mtime = os.path.getmtime(vxla)
+        second = make_song(self.input_dir, 'Test Artist - Second Song')
+        self.run_conversion(incremental=True)
+        with open(os.path.join(romfs, 'songs_int.json'), encoding='utf-8') as f:
+            ids = [s['id'] for s in json.load(f)['songs']]
+        self.assertEqual(ids, [first, second])
+        self.assertEqual(os.path.getmtime(vxla), vxla_mtime)
+        self.assertTrue(os.path.isfile(os.path.join(romfs, 'Songs', 'vxla', second + '.vxla')))
+        self.assertTrue(os.path.isfile(os.path.join(romfs, 'Songs', 'vxla_feat', second + '_feat.vxla')))
 
     def test_song_gets_feat_chart_and_json_row(self):
         name_id = make_song(self.input_dir, 'Test Artist - Duet Song')
@@ -340,6 +369,14 @@ class RobustnessTest(unittest.TestCase):
                 LetsSingUltraStarConverter._run_cli()
         self.assertTrue(captured['cfg'].conversion_tweaks.enable)
         self.assertTrue(captured['cfg'].conversion_tweaks.still_video)
+
+    def test_cli_incremental_flag(self):
+        captured = {}
+        with mock.patch.object(ConvertFiles, 'main', lambda cfg: captured.setdefault('cfg', cfg)):
+            with mock.patch.object(sys, 'argv', ['prog', '--cli', '--incremental']):
+                LetsSingUltraStarConverter._run_cli()
+        self.assertTrue(captured['cfg'].conversion_tweaks.enable)
+        self.assertTrue(captured['cfg'].conversion_tweaks.incremental)
 
     def test_append_line_adds_missing_newline(self):
         path = os.path.join(self.tmp.name, 'name.txt')
@@ -459,6 +496,19 @@ class RobustnessTest(unittest.TestCase):
         (song_dir / 'Artist - Song [DUET].txt').write_text('x')
         (song_dir / 'Artist - Song [MULTI].txt').write_text('x')
         self.assertEqual(ConvertFiles._sorted_txt_files(song_dir)[-1].name, 'Artist - Song [MULTI].txt')
+
+    def test_json_row_is_replaced_not_duplicated(self):
+        cfg = load_default_config()
+        cfg.dlc.id = DLC_ID
+        cfg.dlc.json_name = 'songs_xx'
+        old_output = ConvertFiles._output_dir
+        self.addCleanup(lambda: setattr(ConvertFiles, '_output_dir', old_output))
+        ConvertFiles._output_dir = self.tmp.name
+        song = {'id': 'TAx', 'title': 'T'}
+        ConvertFiles.add_song_to_json(DLC_ID, 'songs_xx.json', song, cfg)
+        ConvertFiles.add_song_to_json(DLC_ID, 'songs_xx.json', dict(song), cfg)
+        with open(os.path.join(self.tmp.name, DLC_ID, 'romfs', 'songs_xx.json'), encoding='utf-8') as f:
+            self.assertEqual([s['id'] for s in json.load(f)['songs']], ['TAx'])
 
     def test_existing_dlc_song_ids_reads_json(self):
         json_path = os.path.join(self.tmp.name, 'songs_int.json')
