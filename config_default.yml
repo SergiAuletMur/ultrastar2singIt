@@ -1,8 +1,8 @@
 dlc:
-    id: 0100CC30149B9003
+    id: 01001C101ED11004  # Let's Sing 2025 International Hits (songs_int)
     json_name:
 core:
-    id: 0100CC30149B8000
+    id: 01001C101ED10000
 tools:
     ffmpeg_path:
     rad_path:
