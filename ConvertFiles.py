@@ -34,12 +34,13 @@ PREVIEW_MAX_DURATION = 30
 MIN_VALID_BK2_BYTES = 16 * 1024
 
 # binkc exits with 8005 ("rejected its command line") when a switch does not exist in the
-# installed RAD build, so the sets go from the deluxe mod line down to the bare /# one
+# installed RAD build (the current one rejects /( /)), so the sets go from the one accepted
+# in the 2025 tests down to the bare /# one
 BINK_SWITCH_SETS = (
-    ('/V200', '/(1280', '/)720', '/L-1', '{rate}', '/#'),
-    ('/V200', '/(1280', '/)720', '/L-1', '{rate}', '/O', '/#'),
     ('/V200', '/L-1', '{rate}', '/#'),
     ('/V200', '/L-1', '{rate}', '/O', '/#'),
+    ('/V200', '/(1280', '/)720', '/L-1', '{rate}', '/#'),
+    ('/V200', '/(1280', '/)720', '/L-1', '{rate}', '/O', '/#'),
     ('/V200', '{rate}', '/#'),
     ('{rate}', '/#'),
     ('/O', '/#'),
