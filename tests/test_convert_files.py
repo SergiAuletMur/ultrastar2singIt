@@ -350,6 +350,12 @@ class RobustnessTest(unittest.TestCase):
         with open(path) as f:
             self.assertEqual(f.read().splitlines(), ['OldSong', 'TAsong'])
 
+    def test_default_config_targets_lets_sing_2025(self):
+        cfg = ConvertFiles.resolve_config(load_default_config())
+        self.assertEqual(cfg.core.id, '01001C101ED10000')
+        self.assertEqual(cfg.dlc.json_name, 'songs_int')
+        self.assertEqual(ConvertFiles.get_output_format(cfg), ConvertFiles.JSON_FORMAT)
+
     def test_multi_txt_is_picked_last(self):
         song_dir = Path(self.tmp.name) / 'song'
         song_dir.mkdir()
