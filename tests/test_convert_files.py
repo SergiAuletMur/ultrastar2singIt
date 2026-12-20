@@ -376,7 +376,7 @@ class RobustnessTest(unittest.TestCase):
         args = bink_calls[0]
         self.assertEqual(os.path.basename(args[2]), 'input.avi')
         self.assertEqual(os.path.basename(args[3]), 'output.bk2')
-        self.assertEqual(args[4:], ['/V200', '/(1280', '/)720', '/L-1', '/D100', '/#'])
+        self.assertEqual(args[4:], ['/V200', '/L-1', '/D100', '/#'])
         self.assertIn('/D37', bink_calls[1])
         self.assertNotIn('My Songs with spaces', args[2])
 
