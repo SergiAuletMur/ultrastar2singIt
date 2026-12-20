@@ -202,28 +202,6 @@ def get_duration(path_to_song):
     return float(result.stdout)
 
 
-def is_video_still_image(file):
-    duration = get_duration(file)
-    cmd = [
-        _ffmpeg_path, '-i', file,
-        '-vf', 'freezedetect=n=0.01:d=0.1',
-        '-map', '0:v:0', '-f', 'null', '-'
-    ]
-    result = subprocess.run(cmd, stderr=subprocess.PIPE, text=True)
-    stderr = result.stderr
-
-    freeze_starts = [float(m.group(1)) for m in re.finditer(r'freeze_start: ([\d.]+)', stderr)]
-    freeze_ends = [float(m.group(1)) for m in re.finditer(r'freeze_end: ([\d.]+)', stderr)]
-
-    if freeze_starts and (len(freeze_ends) < len(freeze_starts)):
-        freeze_ends.append(duration)
-
-    # Calculate total freeze duration
-    total_freeze = sum(e - s for s, e in zip(freeze_starts, freeze_ends))
-    # If freeze covers >95% of the video, treat as still image
-    return total_freeze / duration > 0.95
-
-
 def create_still_video_from_cover_image(files_jpg, files_txt, list_in_dir, output_mp4_file_name, song_duration, txt_data):
     logger.info('creating static video: ' + output_mp4_file_name)
     file = txt_data.get('COVER', None)
@@ -352,21 +330,14 @@ def create_video(file, list_in_dir, output_video_file_name, target_bitrate_kbps,
         os.remove(log_file)
 
 
-def create_video_bink(file, list_in_dir, output_video_file_name, compression_percentage, quality):
+def create_video_bink(file, list_in_dir, output_video_file_name, compression_percentage):
     if not _rad_path:
         logger.error("RAD Video Tools path not configured - cannot create .bk2 video")
         return
-    file_format = '/V' + str(200)
-    remove_sound = '/L-1'
-    bink_args = [_rad_path, 'binkc', file, os.fspath(list_in_dir / output_video_file_name), file_format,
-                    '/(1280', '/)720', remove_sound]
-    if compression_percentage:
-        data_rate_switch = '/D' + str(compression_percentage)
-        bink_args.append(data_rate_switch)
-    if quality:
-        quality_switch = '/Q' + str(quality)
-        bink_args.append(quality_switch)
-    bink_args.append('/#')
+    # the only call known to work with the 2025 files (deluxe mod): /D is always needed, and
+    # binkc opens its syntax window when /Q is passed
+    bink_args = [_rad_path, 'binkc', file, os.fspath(list_in_dir / output_video_file_name), '/V200',
+                 '/(1280', '/)720', '/L-1', '/D' + str(compression_percentage or 100), '/#']
     logger.info(f"Converting video {file} to {output_video_file_name} with args: {bink_args}")
     subprocess.run(bink_args, capture_output=True, text=True)
 
@@ -734,10 +705,6 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
                         create_video(file, list_in_dir, output_video_file_name, target_bitrate_kbps,
                                      pad_seconds=max(0.0, video_gap))
                     elif output_format == JSON_FORMAT:
-                        if is_video_still_image(file):
-                            quality = 0.1
-                        else:
-                            quality = None
                         logger.info(str(file))
                         temp_mp4_name = name_id + '.mp4'
                         temp_mp4_file = list_in_dir / temp_mp4_name
@@ -753,7 +720,7 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
                                 percentage = (target_size_mb / temp_size_mb) * 100
                                 compression_percentage = max(1, min(200, int(round(percentage))))
 
-                            create_video_bink(os.fspath(temp_mp4_file), list_in_dir, output_video_file_name, compression_percentage, quality)
+                            create_video_bink(os.fspath(temp_mp4_file), list_in_dir, output_video_file_name, compression_percentage)
 
             if ogg_file_name not in files_all:
                 create_audio(files_avi, files_mp3, list_in_dir, ogg_file_name, video_gap)
@@ -790,7 +757,7 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
 
                 if output_format == JSON_FORMAT:
                     if not os.path.exists(list_in_dir / output_video_file_name):
-                        create_video_bink(os.fspath(list_in_dir / output_video_file_name_mp4), list_in_dir, output_video_file_name, None, quality=0.1)
+                        create_video_bink(os.fspath(list_in_dir / output_video_file_name_mp4), list_in_dir, output_video_file_name, 100)
                 elif output_format == XML_FORMAT:
                     if ignore_video or not os.path.exists(list_in_dir / output_video_file_name):
                         shutil.copy2(list_in_dir / output_video_file_name_mp4, list_in_dir / output_video_file_name)
