@@ -38,7 +38,8 @@ def song(lines, chorus=(), gap=0.2, line_len=2.0, pause_after=None, pause=3.0):
         notes.append({"t1": t + 1.0, "t2": t + line_len, "value": f"#p60#.{lyric}", "player": 0})
         t += line_len + line_gap
     structure = [{"t1": pages[i]["t1"], "t2": pages[i]["t2"], "value": "feat"} for i in chorus]
-    return {"text": [], "notes": notes, "pages": pages, "structure": structure, "is_duet": False}
+    text = [{"t1": n["t1"], "t2": n["t2"], "value": U._note_lyric(n["value"])} for n in notes]
+    return {"text": text, "notes": notes, "pages": pages, "structure": structure, "is_duet": False}
 
 
 def page_singers(sing_it, player_one, player_two):
@@ -260,21 +261,43 @@ class ModernChartTest(unittest.TestCase):
         self.assertEqual(root.get('version'), '3.0')
         self.assertEqual(list(layers), MODERN_SOLO_LAYERS)
         self.assertEqual([v for _, _, v in iv['notes_full']], [n["value"] for n in sing_it["notes"]])
-        self.assertEqual(len(iv['lyrics']), len(iv['notes_full']))
+        self.assertEqual([v for _, _, v in iv['lyrics']], [t["value"] for t in sing_it["text"]])
         for _, _, value in iv['lyrics']:
             self.assertNotIn('#p', value)
             self.assertNotIn('#g5', value)
         self.assertIn('#g5', iv['notes_full'][0][2])
         self.assertEqual(iv['language'], [(0.0, 10.0, 'english')])
 
-    def test_segments_are_sorted_by_time(self):
-        sing_it = song(["a", "b", "c", "d"])
-        sing_it["structure"] = [{"t1": 6.0, "t2": 8.0, "value": "feat"},
-                                {"t1": 0.0, "t2": 1.0, "value": "feat"}]
+    def test_language_layer_uses_the_txt_language(self):
+        sing_it = song(["a", "b"])
+        sing_it["language"] = "spanish"
+        _, _, iv = self.write_solo(sing_it)
+        self.assertEqual(iv['language'], [(0.0, 10.0, 'spanish')])
+        self.assertEqual(U._vxla_language({'LANGUAGE': 'Spanish'}), 'spanish')
+        self.assertEqual(U._vxla_language({'LANGUAGE': 'Français'}), 'french')
+        self.assertEqual(U._vxla_language({}), 'english')
+
+    def test_modern_notes_strip_the_txt_word_spacing(self):
+        self.assertEqual(U._modern_note_value('#p60#. word#g5'), '#p60#.word#g5')
+        self.assertEqual(U._modern_note_value('#p60#. word'), '#p60#.word')
+        self.assertEqual(U._modern_note_value('#p60#.-'), '#p60#.-')
+
+    def test_segments_cover_the_whole_song_at_page_starts(self):
+        sing_it = song(["a", "b", "c", "d"], chorus=(1,))
         _, _, solo = self.write_solo(sing_it)
         _, _, feat = self.write_feat(sing_it)
-        for iv in (solo, feat):
-            self.assertEqual([a for a, _, _ in iv['segments']], [0.0, 6.0])
+        self.assertEqual(solo['segments'], feat['segments'])
+        segments = solo['segments']
+        self.assertEqual(segments[0][0], 0.0)
+        self.assertEqual(segments[-1][1], r3(sing_it["pages"][-1]["t2"]))
+        for (_, b1, _), (a2, _, _) in zip(segments, segments[1:]):
+            self.assertEqual(b1, a2)
+        page_starts = {r3(p["t1"]) for p in sing_it["pages"]}
+        for a, _, _ in segments:
+            self.assertIn(a, page_starts)
+        chorus_page = sing_it["pages"][1]
+        middle = (chorus_page["t1"] + chorus_page["t2"]) / 2
+        self.assertEqual(next(v for a, b, v in segments if a <= middle <= b), 'feat')
 
     def test_modern_file_is_utf8_with_declaration(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -301,22 +324,14 @@ class ModernChartTest(unittest.TestCase):
                 self.assertNotIn('#p', value)
         self.assertTrue(len(iv['notes_full']) and len(iv['notes2_full']))
 
-    def test_feat_lyrics_and_notes_counts_match(self):
+    def test_feat_voice_one_is_the_whole_song(self):
         sing_it = song([f"line{i}" for i in range(6)], chorus=(2, 3))
         _, _, iv = self.write_feat(sing_it)
-        self.assertEqual(len(iv['lyrics']), len(iv['notes_full']))
-        self.assertEqual(len(iv['lyrics2']), len(iv['notes2_full']))
-
-    def test_feat_union_of_players_is_the_song(self):
-        sing_it = song([f"line{i}" for i in range(6)], chorus=(2, 3))
-        _, _, iv = self.write_feat(sing_it)
-        p1 = {(a, b) for a, b, _ in iv['notes_full']}
-        p2 = {(a, b) for a, b, _ in iv['notes2_full']}
-        self.assertEqual(p1 | p2, {(r3(n["t1"]), r3(n["t2"])) for n in sing_it["notes"]})
-        chorus_notes = {(r3(n["t1"]), r3(n["t2"])) for n in sing_it["notes"]
-                        if any(s["t1"] <= (n["t1"] + n["t2"]) / 2 <= s["t2"] for s in sing_it["structure"])}
-        self.assertTrue(chorus_notes)
-        self.assertTrue(chorus_notes <= p1 & p2)
+        self.assertEqual([v for _, _, v in iv['notes_full']], [n["value"] for n in sing_it["notes"]])
+        self.assertEqual([v for _, _, v in iv['lyrics']], [t["value"] for t in sing_it["text"]])
+        v2 = {(a, b) for a, b, _ in iv['notes2_full']}
+        self.assertTrue(v2)
+        self.assertTrue(v2 <= {(r3(n["t1"]), r3(n["t2"])) for n in sing_it["notes"]})
 
     def test_feat_pages_shared_by_both_players(self):
         sing_it = song(["a", "b", "c", "d"])
@@ -335,7 +350,7 @@ class ModernChartTest(unittest.TestCase):
         sing_it["notes"][4]["player"] = 1
         sing_it["notes"][5]["player"] = 1
         _, _, iv = self.write_feat(sing_it)
-        self.assertEqual(len(iv['notes_full']), 4)
+        self.assertEqual(len(iv['notes_full']), 6)
         self.assertEqual(len(iv['notes2_full']), 2)
 
     def test_feat_keeps_golden_notes(self):
@@ -369,11 +384,11 @@ class ModernChartTest(unittest.TestCase):
             _, _, iv = layers_of(os.path.join(tmp, 't_feat.vxla'))
         p1 = [v for _, _, v in iv['notes_full']]
         p2 = [v for _, _, v in iv['notes2_full']]
-        self.assertEqual(len(p1), 2)
+        self.assertEqual(len(p1), 3)
         self.assertEqual(len(p2), 2)
         self.assertIn('hello', p1[0])
-        self.assertIn('world', p2[0])
         self.assertIn('both', p1[-1])
+        self.assertIn('world', p2[0])
         self.assertIn('both', p2[-1])
 
     def test_feat_no_notes_returns_false(self):

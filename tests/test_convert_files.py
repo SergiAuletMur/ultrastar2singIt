@@ -270,7 +270,7 @@ class JsonConversionTest(unittest.TestCase):
 
         with open(os.path.join(romfs, 'songs_int.json'), encoding='utf-8') as f:
             data = json.load(f)
-        self.assertEqual(data['name'], 'int')
+        self.assertEqual(data['name'], 'Int')
         song = data['songs'][0]
         self.assertEqual(song['id'], name_id)
         self.assertEqual(song['bpm'], 120)
@@ -349,13 +349,6 @@ class RobustnessTest(unittest.TestCase):
         ConvertFiles._append_line(path, 'TAsong')
         with open(path) as f:
             self.assertEqual(f.read().splitlines(), ['OldSong', 'TAsong'])
-
-    def test_song_language_is_one_the_game_knows(self):
-        self.assertEqual(ConvertFiles._song_language({'LANGUAGE': 'Spanish'}), 'Spanish')
-        self.assertEqual(ConvertFiles._song_language({'LANGUAGE': 'Español'}), 'Spanish')
-        self.assertEqual(ConvertFiles._song_language({'LANGUAGE': 'English'}), 'English')
-        self.assertEqual(ConvertFiles._song_language({'LANGUAGE': 'Japanese'}), 'Other')
-        self.assertEqual(ConvertFiles._song_language({}), 'English')
 
     def test_json_genre_maps_rap_to_hiphop(self):
         self.assertEqual(ConvertFiles.match_genre({'GENRE': 'Hip-Hop'}), 'Rap')
