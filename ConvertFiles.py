@@ -333,28 +333,44 @@ def create_video(file, list_in_dir, output_video_file_name, target_bitrate_kbps,
         os.remove(log_file)
 
 
-def create_video_bink(file, list_in_dir, output_video_file_name, compression_percentage):
+def create_video_bink(file, list_in_dir, output_video_file_name, compression_percentage,
+                      duration=None, max_size_mb=None):
     if not _rad_path:
         logger.error("RAD Video Tools path not configured - cannot create .bk2 video")
         return False
-    # binkc opens its syntax window on paths with special characters, spaces included: the
-    # encode runs on a copy in a temporary folder with plain names (like the deluxe mod)
+    # binkc reads AVI through its own codecs: H.264 MP4 fails to open without a DirectShow
+    # H.264 decoder, and special characters (spaces included) in the paths open its syntax
+    # window, so the clip is re-encoded as MJPEG AVI in a temporary folder with plain names
     with tempfile.TemporaryDirectory() as temp_dir:
-        temp_in = os.path.join(temp_dir, 'input' + os.path.splitext(file)[1].lower())
+        temp_in = os.path.join(temp_dir, 'input.avi')
         temp_out = os.path.join(temp_dir, 'output.bk2')
-        shutil.copy2(file, temp_in)
+        ffmpeg_cmd = [_ffmpeg_path, '-y', '-i', file, '-c:v', 'mjpeg', '-q:v', '2', '-an', '-vf',
+                      'scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,fps=25', temp_in]
+        subprocess.run(ffmpeg_cmd, capture_output=True, text=True)
+        if not os.path.exists(temp_in):
+            logger.error(f"could not prepare the binkc input for {output_video_file_name}")
+            return False
+        if duration and max_size_mb:
+            # binkc data rate: 1000 and up is bytes per second, below is a % of the input
+            rate_switch = '/D' + str(max(1000, int(max_size_mb * 1024 * 1024 / duration)))
+        else:
+            rate_switch = '/D' + str(compression_percentage or 100)
         bink_args = [_rad_path, 'binkc', temp_in, temp_out, '/V200', '/(1280', '/)720', '/L-1',
-                     '/D' + str(compression_percentage or 100), '/#']
+                     rate_switch, '/#']
         logger.info(f"Converting video {file} to {output_video_file_name} with args: {bink_args}")
         try:
-            subprocess.run(bink_args, capture_output=True, text=True, timeout=1800)
+            result = subprocess.run(bink_args, capture_output=True, text=True, timeout=1800)
         except subprocess.TimeoutExpired:
             logger.error(f"binkc timed out creating {output_video_file_name}")
             return False
-        if os.path.exists(temp_out) and os.path.getsize(temp_out) >= MIN_VALID_BK2_BYTES:
+        size = os.path.getsize(temp_out) if os.path.exists(temp_out) else 0
+        if size >= MIN_VALID_BK2_BYTES:
             shutil.copy2(temp_out, os.fspath(list_in_dir / output_video_file_name))
             return True
-    logger.error(f"binkc did not create {output_video_file_name}")
+    details = ' | '.join(line.strip() for line in ((result.stdout or '') + (result.stderr or '')).splitlines()
+                         if line.strip())[-500:]
+    logger.error(f"binkc did not create {output_video_file_name} (exit {result.returncode}, {size} bytes)"
+                 + (f": {details}" if details else ""))
     return False
 
 
@@ -736,7 +752,8 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
                                 percentage = (target_size_mb / temp_size_mb) * 100
                                 compression_percentage = max(1, min(200, int(round(percentage))))
 
-                            create_video_bink(os.fspath(temp_mp4_file), list_in_dir, output_video_file_name, compression_percentage)
+                            create_video_bink(os.fspath(temp_mp4_file), list_in_dir, output_video_file_name,
+                                              compression_percentage, duration=duration, max_size_mb=target_size_mb)
 
             if ogg_file_name not in files_all:
                 create_audio(files_avi, files_mp3, list_in_dir, ogg_file_name, video_gap)
@@ -773,7 +790,8 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
 
                 if output_format == JSON_FORMAT:
                     if not os.path.exists(list_in_dir / output_video_file_name):
-                        create_video_bink(os.fspath(list_in_dir / output_video_file_name_mp4), list_in_dir, output_video_file_name, 100)
+                        create_video_bink(os.fspath(list_in_dir / output_video_file_name_mp4), list_in_dir, output_video_file_name,
+                                          100, duration=song_duration, max_size_mb=target_size_mb)
                 elif output_format == XML_FORMAT:
                     if ignore_video or not os.path.exists(list_in_dir / output_video_file_name):
                         shutil.copy2(list_in_dir / output_video_file_name_mp4, list_in_dir / output_video_file_name)
