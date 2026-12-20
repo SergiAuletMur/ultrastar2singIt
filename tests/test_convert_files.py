@@ -263,7 +263,7 @@ class JsonConversionTest(unittest.TestCase):
         self.assertEqual(root.get('version'), '3.0')
         layers = [layer.get('name') for layer in root.findall('IntervalLayer')]
         self.assertEqual(layers, ['segments', 'pages', 'lyrics', 'notes_full',
-                                  'pages2', 'lyrics2', 'notes2_full'])
+                                  'pages2', 'lyrics2', 'notes2_full', 'language'])
         for layer_name in ('notes_full', 'notes2_full'):
             layer = root.find("IntervalLayer[@name='%s']" % layer_name)
             self.assertTrue(len(layer.findall('Interval')), layer_name)
@@ -274,7 +274,7 @@ class JsonConversionTest(unittest.TestCase):
         song = data['songs'][0]
         self.assertEqual(song['id'], name_id)
         self.assertEqual(song['bpm'], 120)
-        self.assertEqual(song['language'], '')
+        self.assertEqual(song['language'], 'English')
         # retail never leaves cover empty, and the game loads this json without the key
         self.assertNotIn('cover', song)
         with open(os.path.join(romfs, 'name.txt'), encoding='utf-8') as f:
@@ -349,6 +349,18 @@ class RobustnessTest(unittest.TestCase):
         ConvertFiles._append_line(path, 'TAsong')
         with open(path) as f:
             self.assertEqual(f.read().splitlines(), ['OldSong', 'TAsong'])
+
+    def test_song_language_is_one_the_game_knows(self):
+        self.assertEqual(ConvertFiles._song_language({'LANGUAGE': 'Spanish'}), 'Spanish')
+        self.assertEqual(ConvertFiles._song_language({'LANGUAGE': 'Español'}), 'Spanish')
+        self.assertEqual(ConvertFiles._song_language({'LANGUAGE': 'English'}), 'English')
+        self.assertEqual(ConvertFiles._song_language({'LANGUAGE': 'Japanese'}), 'Other')
+        self.assertEqual(ConvertFiles._song_language({}), 'English')
+
+    def test_json_genre_maps_rap_to_hiphop(self):
+        self.assertEqual(ConvertFiles.match_genre({'GENRE': 'Hip-Hop'}), 'Rap')
+        self.assertEqual(ConvertFiles._modern_genre('Rap'), 'HipHop')
+        self.assertEqual(ConvertFiles._modern_genre('Rock'), 'Rock')
 
     def test_default_config_targets_lets_sing_2025(self):
         cfg = ConvertFiles.resolve_config(load_default_config())

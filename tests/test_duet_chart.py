@@ -22,9 +22,9 @@ DUET_LAYERS = ['challenge', 'pages', 'lyrics', 'lyrics_cut', 'notes',
                'pages2', 'lyrics2', 'lyrics2_cut', 'notes2']
 SOLO_LAYERS = ['structure', 'challenge', 'pages', 'lyrics', 'lyrics_cut',
                'notes', 'notes_golden']
-MODERN_SOLO_LAYERS = ['segments', 'pages', 'lyrics', 'notes_full']
+MODERN_SOLO_LAYERS = ['segments', 'pages', 'lyrics', 'notes_full', 'language']
 MODERN_FEAT_LAYERS = ['segments', 'pages', 'lyrics', 'notes_full',
-                      'pages2', 'lyrics2', 'notes2_full']
+                      'pages2', 'lyrics2', 'notes2_full', 'language']
 
 
 def song(lines, chorus=(), gap=0.2, line_len=2.0, pause_after=None, pause=3.0):
@@ -265,6 +265,7 @@ class ModernChartTest(unittest.TestCase):
             self.assertNotIn('#p', value)
             self.assertNotIn('#g5', value)
         self.assertIn('#g5', iv['notes_full'][0][2])
+        self.assertEqual(iv['language'], [(0.0, 10.0, 'english')])
 
     def test_segments_are_sorted_by_time(self):
         sing_it = song(["a", "b", "c", "d"])
