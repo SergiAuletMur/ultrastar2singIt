@@ -461,6 +461,26 @@ def _existing_dlc_song_ids(cfg):
     return ids
 
 
+def _existing_output_song_ids(dlc_id: str, output_format: str, dlc_json_name: str) -> set:
+    """Ids already in the output folder: with the incremental tweak those songs are not converted again."""
+    romfs_dir = os.path.join(_output_dir, dlc_id, 'romfs')
+    ids = set()
+    if output_format == JSON_FORMAT and dlc_json_name:
+        json_path = os.path.join(romfs_dir, dlc_json_name + '.json')
+        if os.path.exists(json_path):
+            try:
+                with open(json_path, 'r', encoding='utf-8') as f:
+                    ids.update(str(song['id']) for song in json.load(f).get('songs', []) if song.get('id'))
+            except (ValueError, KeyError, TypeError):
+                pass
+    elif output_format == XML_FORMAT:
+        name_txt = os.path.join(romfs_dir, NAME_TXT_FILE)
+        if os.path.exists(name_txt):
+            with open(name_txt, 'r', encoding='utf-8', errors='ignore') as f:
+                ids.update(line.strip() for line in f if line.strip())
+    return ids
+
+
 def _sorted_txt_files(list_in_dir):
     """Alphabetical order with the '[MULTI]' duet txt last: files_txt[-1] is the one converted."""
     txt_files = [x for x in list_in_dir.iterdir() if x.suffix.lower() == SupportedFormats.TXT_EXTENSIONS]
@@ -540,6 +560,7 @@ def add_song_to_json(dlc_id, json_file_name, song_data, cfg):
         else:
             data = {"name": json_file_name.split('_')[1].split('.')[0].capitalize(), "songs": []}
 
+    data['songs'] = [song for song in data['songs'] if song.get('id') != song_data['id']]
     data['songs'].append(song_data)
     with _open_with_retry(dest_json_file, 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, indent=4)
@@ -633,6 +654,9 @@ def add_data_to_name_txt(dlc_id, name_id, output_format, dlc_json_name, cfg):
                     outfile.write(dlc_json_name + '\n')
     # Append song ID for XML format
     if output_format == XML_FORMAT:
+        with open(dest_name_txt, 'r', encoding='utf-8', errors='ignore') as f:
+            if any(line.strip() == name_id for line in f):
+                return
         _append_line(dest_name_txt, name_id)
 
 
@@ -694,6 +718,8 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
     json_file_name = (dlc_json_name + '.json') if dlc_json_name else None
     total_song_count = len(dirs_to_convert)
     seen_song_ids = _existing_dlc_song_ids(cfg)
+    done_ids = _existing_output_song_ids(dlc_id, output_format, dlc_json_name) \
+        if bool(cfg.conversion_tweaks.incremental) else set()
 
     for song_index, dir_long_name in enumerate(dirs_to_convert):
         if stop_event and stop_event.is_set():
@@ -707,6 +733,11 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
 
             name_id = construct_name_id_from_directory_name(dir_long_name)
             logger.info(name_id)
+            if name_id in done_ids:
+                logger.info(f"Skipping '{dir_long_name}': '{name_id}' is already in the output folder")
+                if progress_callback:
+                    progress_callback(song_index + 1, total_song_count)
+                continue
             if name_id in seen_song_ids:
                 logger.error(f"Skipping '{dir_long_name}': song id '{name_id}' is already used by another song")
                 if progress_callback:
@@ -936,13 +967,17 @@ def main(cfg=None, stop_event=None, progress_callback=None):
     ignore_medley = bool(cfg.conversion_tweaks.no_medley)
     ignore_video = bool(cfg.conversion_tweaks.still_video)
 
-    if not delete_output_folder():
+    if bool(cfg.conversion_tweaks.incremental):
+        os.makedirs(_output_dir, exist_ok=True)
+    elif not delete_output_folder():
         raise RuntimeError(f"Could not delete the output folder '{_output_dir}'. "
                            "Close any program using it and try again.")
     rename_folders_physically()
     dirs_to_convert = find_folders_to_convert()
 
     logger.info('Beginning conversion - format: ' + output_format.upper())
+    if bool(cfg.conversion_tweaks.incremental):
+        logger.info('MODE: keeping the songs already in the output folder (incremental)')
     logger.info('Pitch correction method: ' + pitch_method)
     if ignore_medley:
         logger.info('MODE: Ignoring Medley tags (forcing Genius/Auto detection)')

@@ -425,6 +425,9 @@ class MainWindow(QMainWindow):
         # Ignore medley checkbox
         tweaks_layout.addWidget(self.ignore_medley_checkbox)
 
+        # Keep the songs already in the output folder
+        tweaks_layout.addWidget(self.incremental_checkbox)
+
         tweaks_content = QWidget()
         tweaks_content.setLayout(tweaks_layout)
         tweaks_outer_layout = QVBoxLayout()
@@ -688,6 +691,7 @@ class MainWindow(QMainWindow):
         self.max_video_size.setText(str(self.cfg.conversion_tweaks.max_video_size))
         self.max_video_size_fv()
         self.ignore_medley_checkbox.setChecked(self.cfg.conversion_tweaks.no_medley)
+        self.incremental_checkbox.setChecked(self.cfg.conversion_tweaks.incremental)
         self.still_video_checkbox.clicked.connect(self.still_video_checkbox_fv)
         self.still_video_checkbox.setChecked(self.cfg.conversion_tweaks.still_video)
         self.still_video_checkbox_fv()
@@ -1263,6 +1267,7 @@ class MainWindow(QMainWindow):
         self.still_video_checkbox = QCheckBox("Use cover image instead of video (very fast)")
         self.pitch_correction_checkbox = QCheckBox("Analyze song vocals for pitch correction (~10s per song)")
         self.ignore_medley_checkbox = QCheckBox("Ignore the UltraStar medley tags for finding chorus sections")
+        self.incremental_checkbox = QCheckBox("Keep the songs already in the output folder (add new songs only)")
         self.set_tooltips()
 
     def init_labels(self) -> None:
@@ -1319,6 +1324,9 @@ class MainWindow(QMainWindow):
         self.ignore_medley_checkbox.setToolTip(
             "UltraStar medley tags in the lyrics txt file, if they exist, are sometimes incorrect and can lead to a non-chorus sections being marked as choruses."
             "\n\nCheck this box if you wish to ignore the tags and fully rely on the backup chorus lookup methods instead.")
+        self.incremental_checkbox.setToolTip(
+            "The output folder is kept between runs: the songs already converted there are skipped and only the new ones are added."
+            "\n\nTo convert a song again, remove it from the output folder or run without this option.")
         self.help_button.setToolTip("Show what this program does and instructions on how to use it.")
         self.refresh_button.setToolTip("Refresh the input song folders preview.")
         self.clear_cache_button.setToolTip("Delete the previously converted files from the selected input song's folder, base files won't be deleted.")
@@ -1366,6 +1374,7 @@ class MainWindow(QMainWindow):
             "pitch_correction": "slow" if self.pitch_correction_checkbox.isChecked() else "fast",
             "max_video_size": int(self.max_video_size.text()) if self.max_video_size.text().strip().isdigit() else None,
             "no_medley": self.ignore_medley_checkbox.isChecked(),
+            "incremental": self.incremental_checkbox.isChecked(),
             "still_video": self.still_video_checkbox.isChecked(),
         }
 

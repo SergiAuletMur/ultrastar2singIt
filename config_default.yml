@@ -20,3 +20,4 @@ conversion_tweaks:
     max_video_size: 50
     no_medley: False
     still_video: False
+    incremental: False
