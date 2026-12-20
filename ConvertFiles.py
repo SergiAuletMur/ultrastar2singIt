@@ -385,6 +385,16 @@ def _song_year(year):
     return match.group(0) if match else '2000'
 
 
+def _song_bpm(txt_data):
+    """The json BPM field is a number when the txt carries one, empty otherwise."""
+    raw = str(txt_data.get('BPM', '') or '').replace(',', '.').strip()
+    try:
+        bpm = float(raw)
+    except ValueError:
+        return ""
+    return int(bpm) if bpm.is_integer() else round(bpm, 2)
+
+
 def _existing_dlc_song_ids(cfg):
     """Ids already listed by the DLC files kept with 'Include the songs from the DLC'."""
     if not bool(cfg.conversion_tweaks.dlc_songs.include):
@@ -400,7 +410,22 @@ def _existing_dlc_song_ids(cfg):
             for row in csv.DictReader(f, delimiter='\t'):
                 if row.get('ID'):
                     ids.add(row['ID'].strip())
+    json_path = str(cfg.conversion_tweaks.dlc_songs.songs_json_path) if not _is_blank(cfg.conversion_tweaks.dlc_songs.songs_json_path) else None
+    if json_path and os.path.exists(json_path):
+        try:
+            with open(json_path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            ids.update(str(song['id']).strip() for song in data.get('songs', []) if song.get('id'))
+        except (ValueError, KeyError, TypeError):
+            pass
     return ids
+
+
+def _sorted_txt_files(list_in_dir):
+    """Alphabetical order with the '[MULTI]' duet txt last: files_txt[-1] is the one converted."""
+    txt_files = [x for x in list_in_dir.iterdir() if x.suffix.lower() == SupportedFormats.TXT_EXTENSIONS]
+    return sorted(txt_files, key=lambda p: (any(tag in p.name.lower() for tag in ('[multi]', '[duet]')),
+                                            p.name.lower()))
 
 
 def handle_xml_or_json(dlc_id, core_id, json_file_name, list_in_dir, txt_data,
@@ -419,12 +444,14 @@ def handle_xml_or_json(dlc_id, core_id, json_file_name, list_in_dir, txt_data,
             "artist": artist,
             "title": title,
             "gender": "Both",
+            "language": "",
             "year": int(_song_year(year)),
             "timeless": "",
             "genre": genre,
             "theme": "Love, Deep, Party",
             "difficulty": "VeryEasy",
-            "coopfriendly": "Coop"
+            "coopfriendly": "Coop",
+            "bpm": _song_bpm(txt_data)
         }
         add_song_to_json(dlc_id, json_file_name, song_data, cfg)
 
@@ -597,6 +624,8 @@ def get_required_files(name_id: str, output_format: str, song_dir: Path) -> list
         files.append(song_dir / (name_id + '_duet.png'))
     elif output_format == JSON_FORMAT:
         files.append(song_dir / (name_id + '.bk2'))
+        # same as the duet chart in 2022/2023: the feat chart is what duet mode loads
+        files.append(song_dir / (name_id + '_feat.vxla'))
     return files
 
 
@@ -644,8 +673,7 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
 
             list_in_dir = Path(_input_dir) / dir_long_name
             files_all = [os.fspath(x.name) for x in list_in_dir.iterdir()]
-            files_txt = sorted([x for x in list_in_dir.iterdir() if x.suffix.lower() == SupportedFormats.TXT_EXTENSIONS],
-                               key=lambda p: p.name.lower())
+            files_txt = _sorted_txt_files(list_in_dir)
             files_avi = [x for x in list_in_dir.iterdir() if x.suffix.lower() in SupportedFormats.VIDEO_EXTENSIONS]
             files_mp3 = [x for x in list_in_dir.iterdir() if x.suffix.lower() in SupportedFormats.AUDIO_EXTENSIONS]
             files_jpg = [x for x in list_in_dir.iterdir() if x.suffix.lower() in SupportedFormats.IMAGE_EXTENSIONS]
@@ -766,21 +794,25 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
                 pitch_corr = PitchAnalyzer.get_pitch_correction_suggestion_fast(txt_data, min_pitch=PITCH_MIN, max_pitch=PITCH_MAX)
             sing_it = UltrastarToSingit.main(files_txt[-1], song_duration, pitch_corr, s=name_id, directory=list_in_dir, output_type=vxla_output_type, ignore_medley=ignore_medley)
 
-            # UltraStar duets split notes with P1/P2 markers and need their own chart and cover
+            # UltraStar duets split notes with P1/P2 markers and need their own chart: _duet.vxla
+            # (2022/2023, also needs the duet cover) or _feat.vxla (2024+, Songs/vxla_feat)
             duet_vxla_name = name_id + '_duet.vxla'
             duet_png_name = name_id + '_duet.png'
+            feat_vxla_name = name_id + '_feat.vxla'
             duet_generated = False
-            if output_format != XML_FORMAT:
-                if sing_it and sing_it.get("is_duet"):
-                    logger.warning(f"'{dir_long_name}': duets are only supported in the 2022/2023 XML format, converting as solo")
-            elif sing_it and UltrastarToSingit.write_duet_vxla_file(sing_it, duet_vxla_name, os.fspath(list_in_dir), auto_duet_for_solo=True):
-                shutil.copy2(os.fspath(list_in_dir / png_file_name), os.fspath(list_in_dir / duet_png_name))
-                duet_generated = True
-                # a real duet needs notes for both players, otherwise both singers take the whole song
-                split = bool(sing_it.get("is_duet")) and any(n.get("player", 0) == 2 for n in sing_it["notes"])
-                if sing_it.get("is_duet") and not split:
-                    logger.warning(f"'{dir_long_name}': P1/P2 markers found but only one singer has notes, splitting the song automatically")
-                logger.info(f'created : {duet_vxla_name} ({"P1/P2 split" if split else "chorus together, blocks alternating"}) + {duet_png_name}')
+            feat_generated = False
+            # a real duet needs notes for both players, otherwise both singers take the whole song
+            split = bool(sing_it and sing_it.get("is_duet")) and any(n.get("player", 0) == 2 for n in sing_it["notes"])
+            if sing_it and sing_it.get("is_duet") and not split:
+                logger.warning(f"'{dir_long_name}': P1/P2 markers found but only one singer has notes, splitting the song automatically")
+            if output_format == XML_FORMAT:
+                if sing_it and UltrastarToSingit.write_duet_vxla_file(sing_it, duet_vxla_name, os.fspath(list_in_dir), auto_duet_for_solo=True):
+                    shutil.copy2(os.fspath(list_in_dir / png_file_name), os.fspath(list_in_dir / duet_png_name))
+                    duet_generated = True
+                    logger.info(f'created : {duet_vxla_name} ({"P1/P2 split" if split else "chorus together, blocks alternating"}) + {duet_png_name}')
+            elif sing_it and UltrastarToSingit.write_feat_vxla_file(sing_it, feat_vxla_name, os.fspath(list_in_dir), auto_duet_for_solo=True):
+                feat_generated = True
+                logger.info(f'created : {feat_vxla_name} ({"P1/P2 split" if split else "chorus together, blocks alternating"})')
 
             # Validate that all required converted files were created successfully
             required = get_required_files(name_id, output_format, list_in_dir)
@@ -807,6 +839,10 @@ def convert_files(dirs_to_convert, cfg, stop_event=None, progress_callback=None)
             shutil.copy2(os.fspath(list_in_dir / png_file_name), os.path.join(base_dlc_dir, 'romfs/Songs/covers'))
             shutil.copy2(os.fspath(list_in_dir / vxla_file_name), os.path.join(base_dlc_dir, 'romfs/Songs/vxla'))
             shutil.copy2(os.fspath(list_in_dir / output_video_file_name), os.path.join(base_dlc_dir, 'romfs/Songs/videos'))
+
+            if output_format == JSON_FORMAT and feat_generated:
+                os.makedirs(os.path.join(base_dlc_dir, 'romfs/Songs/vxla_feat'), exist_ok=True)
+                shutil.copy2(os.fspath(list_in_dir / feat_vxla_name), os.path.join(base_dlc_dir, 'romfs/Songs/vxla_feat'))
 
             if output_format == XML_FORMAT:
                 os.makedirs(os.path.join(base_dlc_dir, 'romfs/Songs/backgrounds/InGameLoading'), exist_ok=True)

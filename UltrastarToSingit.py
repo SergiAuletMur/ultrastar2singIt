@@ -669,24 +669,35 @@ def _write_legacy_vxla_file(sing_it, song_duration):
 
 
 def _write_modern_vxla_file(sing_it, song_duration):
+    # 2024+ layout of the published 3.0 charts: segments, pages, lyrics and notes_full,
+    # lyrics aligned with the notes, no language layer.
     root = ET.Element("AnnotationFile", version=VXLA_MODERN_VERSION)
 
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="segments")
     if "structure" in sing_it and sing_it["structure"]:
-        write_intervals(sing_it["structure"], doc)
+        # medley/genius matches can come out of order, the game reads segments in time order
+        write_intervals(sorted(sing_it["structure"], key=lambda s: s["t1"]), doc)
 
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="pages")
     write_intervals(sing_it["pages"], doc)
 
+    lyrics = [{"t1": n["t1"], "t2": n["t2"], "value": _note_lyric(n["value"])} for n in sing_it["notes"]]
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="lyrics")
-    write_intervals(sing_it["text"], doc)
+    write_intervals(lyrics, doc)
 
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="notes_full")
     write_intervals(sing_it["notes"], doc)
-
-    doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="language")
-    ET.SubElement(doc, "Interval", t1="0.000", t2="{0:.3f}".format(song_duration), value="english")
     return root
+
+
+def _save_modern_root(root, filename, directory):
+    # UTF-8 with declaration and tab indentation, same as the 3.0 charts
+    if hasattr(ET, "indent"):
+        ET.indent(root, space="\t", level=0)
+    xmlstr = ET.tostring(root, encoding="UTF-8", xml_declaration=False).decode("utf-8")
+    with open(os.path.join(directory, filename), "w", encoding="utf-8", newline="\r\n") as f:
+        f.write('<?xml version="1.0" encoding="UTF-8"?>\n')
+        f.write(xmlstr)
 
 
 def _save_legacy_root(root, filename, directory):
@@ -765,6 +776,17 @@ def _auto_split_duet(sing_it):
     return player_one, player_two
 
 
+def _duet_players(sing_it):
+    """P1/P2 notes from the txt markers, or the retail-style auto split when a singer is empty."""
+    player_one = [n for n in sing_it["notes"] if n.get("player", 0) != 2]
+    player_two = [n for n in sing_it["notes"] if n.get("player", 0) == 2]
+    if not player_one or not player_two:
+        player_one, player_two = _auto_split_duet(sing_it)
+        if not player_two:
+            player_two = player_one
+    return player_one, player_two
+
+
 def write_duet_vxla_file(sing_it, filename, directory, auto_duet_for_solo=False):
     """Writes the <song>_duet.vxla chart the game loads in duet mode.
 
@@ -772,16 +794,11 @@ def write_duet_vxla_file(sing_it, filename, directory, auto_duet_for_solo=False)
     both singers is split like the retail charts (chorus together, blocks alternating):
     leaving the chart out makes the game crash as soon as duet mode is selected.
     """
-    player_one = [n for n in sing_it["notes"] if n.get("player", 0) != 2]
-    player_two = [n for n in sing_it["notes"] if n.get("player", 0) == 2]
     if not sing_it.get("is_duet") and not auto_duet_for_solo:
         return False
     if not sing_it["notes"]:
         return False
-    if not player_two:
-        player_one, player_two = _auto_split_duet(sing_it)
-        if not player_two:
-            player_two = player_one
+    player_one, player_two = _duet_players(sing_it)
     if not player_one:
         return False
 
@@ -828,19 +845,57 @@ def write_duet_vxla_file(sing_it, filename, directory, auto_duet_for_solo=False)
     return True
 
 
+def write_feat_vxla_file(sing_it, filename, directory, auto_duet_for_solo=False):
+    """Writes the <song>_feat.vxla 3.0 chart the 2024+ games load from Songs/vxla_feat.
+
+    Same split as the 2022/2023 duet chart: P1 goes to lyrics/notes_full and P2 to
+    lyrics2/notes2_full, the chorus stays in segments for both singers.
+    """
+    if not sing_it.get("is_duet") and not auto_duet_for_solo:
+        return False
+    if not sing_it["notes"]:
+        return False
+    player_one, player_two = _duet_players(sing_it)
+    if not player_one:
+        return False
+
+    root = ET.Element("AnnotationFile", version=VXLA_MODERN_VERSION)
+
+    doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="segments")
+    if "structure" in sing_it and sing_it["structure"]:
+        # medley/genius matches can come out of order, the game reads segments in time order
+        write_intervals(sorted(sing_it["structure"], key=lambda s: s["t1"]), doc)
+
+    doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="pages")
+    write_intervals(sing_it["pages"], doc)
+
+    doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="lyrics")
+    write_intervals([{"t1": n["t1"], "t2": n["t2"], "value": _note_lyric(n["value"])}
+                     for n in player_one], doc)
+
+    doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="notes_full")
+    write_intervals(player_one, doc)
+
+    doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="pages2")
+    write_intervals(sing_it["pages"], doc)
+
+    doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="lyrics2")
+    write_intervals([{"t1": n["t1"], "t2": n["t2"], "value": _note_lyric(n["value"])}
+                     for n in player_two], doc)
+
+    doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="notes2_full")
+    write_intervals(player_two, doc)
+
+    _save_modern_root(root, filename, directory)
+    return True
+
+
 def write_vxla_file(sing_it, filename, directory, song_duration, output_type):
     if output_type == XML:
         _save_legacy_root(_write_legacy_vxla_file(sing_it, song_duration), filename, directory)
         return
 
-    root = _write_modern_vxla_file(sing_it, song_duration)
-    xmlstr = minidom.parseString(ET.tostring(root)).toprettyxml(encoding="Windows-1252", indent="\t")
-    xmlstr = xmlstr.decode("Windows-1252")
-    xmlstr = re.sub(r'(</IntervalLayer>)', r'\1\n', xmlstr)
-    xmlstr = re.sub(r'(value="[^"]*")\/>', r'\1 />', xmlstr)
-
-    with open(os.path.join(directory, filename), "wb") as f:
-        f.write(xmlstr.encode("Windows-1252", errors='xmlcharrefreplace'))
+    _save_modern_root(_write_modern_vxla_file(sing_it, song_duration), filename, directory)
 
 def main(input_file_name, song_duration, pitch_corr=0, s='', directory='', output_type=JSON, ignore_medley=False):
     us_data = parse_file(input_file_name)
