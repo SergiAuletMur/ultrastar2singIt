@@ -238,8 +238,11 @@ def map_data(us_data, song_duration, pitch_corr, input_file_name, ignore_medley=
         elif note[0] == "-":
             start = last_page
             end = float(note[1]) * 60 / bpm / 4 + gap + video_gap
-            last_page = end
-            sing_it["pages"].append({"t1": start, "t2": end, "value": ""})
+            # a repeated or backwards break line would make a page with no time (t2 <= t1),
+            # the kind of page that freezes the game's lyrics and note bars
+            if end > last_page:
+                sing_it["pages"].append({"t1": start, "t2": end, "value": ""})
+                last_page = end
             
             # add a space to the end of the previous lyric (ultrastar lyrics omit a space along page breaks)
             if us_data['lyrics_map_list'] and not us_data['lyrics_map_list'][-1]['lyrics'].endswith(" "):
@@ -249,9 +252,12 @@ def map_data(us_data, song_duration, pitch_corr, input_file_name, ignore_medley=
 
         elif note[0] == "E":
             if end > last_page:
-                start = last_page
-                sing_it["pages"].append({"t1": start, "t2": end, "value": ""})
-                sing_it["pages"].append({"t1": end, "t2": song_duration, "value": ""})
+                sing_it["pages"].append({"t1": last_page, "t2": end, "value": ""})
+                last_page = end
+            # the trailing page only when there is audio left: a chart longer than the audio
+            # used to add a page with t2 < t1
+            if song_duration > last_page:
+                sing_it["pages"].append({"t1": last_page, "t2": song_duration, "value": ""})
 
     log_debug("--- Analyzing Structure ---")
     choruses = []
