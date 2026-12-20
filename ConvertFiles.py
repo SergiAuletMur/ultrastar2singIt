@@ -6,6 +6,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import time
 import xml.etree.cElementTree as Et
 from pathlib import Path
@@ -29,6 +30,8 @@ PITCH_MIN = 43
 PITCH_MAX = 81
 
 PREVIEW_MAX_DURATION = 30
+
+MIN_VALID_BK2_BYTES = 16 * 1024
 
 SONG_DLC_FILE = 'SongsDLC.tsv'
 NAME_TXT_FILE = 'name.txt'
@@ -333,13 +336,26 @@ def create_video(file, list_in_dir, output_video_file_name, target_bitrate_kbps,
 def create_video_bink(file, list_in_dir, output_video_file_name, compression_percentage):
     if not _rad_path:
         logger.error("RAD Video Tools path not configured - cannot create .bk2 video")
-        return
-    # the only call known to work with the 2025 files (deluxe mod): /D is always needed, and
-    # binkc opens its syntax window when /Q is passed
-    bink_args = [_rad_path, 'binkc', file, os.fspath(list_in_dir / output_video_file_name), '/V200',
-                 '/(1280', '/)720', '/L-1', '/D' + str(compression_percentage or 100), '/#']
-    logger.info(f"Converting video {file} to {output_video_file_name} with args: {bink_args}")
-    subprocess.run(bink_args, capture_output=True, text=True)
+        return False
+    # binkc opens its syntax window on paths with special characters, spaces included: the
+    # encode runs on a copy in a temporary folder with plain names (like the deluxe mod)
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_in = os.path.join(temp_dir, 'input' + os.path.splitext(file)[1].lower())
+        temp_out = os.path.join(temp_dir, 'output.bk2')
+        shutil.copy2(file, temp_in)
+        bink_args = [_rad_path, 'binkc', temp_in, temp_out, '/V200', '/(1280', '/)720', '/L-1',
+                     '/D' + str(compression_percentage or 100), '/#']
+        logger.info(f"Converting video {file} to {output_video_file_name} with args: {bink_args}")
+        try:
+            subprocess.run(bink_args, capture_output=True, text=True, timeout=1800)
+        except subprocess.TimeoutExpired:
+            logger.error(f"binkc timed out creating {output_video_file_name}")
+            return False
+        if os.path.exists(temp_out) and os.path.getsize(temp_out) >= MIN_VALID_BK2_BYTES:
+            shutil.copy2(temp_out, os.fspath(list_in_dir / output_video_file_name))
+            return True
+    logger.error(f"binkc did not create {output_video_file_name}")
+    return False
 
 
 def match_genre(txt_data):
