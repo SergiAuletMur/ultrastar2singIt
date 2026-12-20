@@ -336,6 +336,15 @@ class RobustnessTest(unittest.TestCase):
         self.assertEqual(ConvertFiles.construct_name_id_from_directory_name('Artist - Song'), 'Asong')
         self.assertEqual(ConvertFiles.construct_name_id_from_directory_name('Artist - Song - Live'), 'Asonglive')
 
+    def test_name_id_is_plain_ascii(self):
+        for name in ('Østen - Øl', 'Кино - Группа крови', '椎名林檎 - 罪と罰', "'N Sync - Bye"):
+            song_id = ConvertFiles.construct_name_id_from_directory_name(name)
+            self.assertRegex(song_id, r'^[A-Za-z0-9]+$', name)
+        self.assertEqual(ConvertFiles.construct_name_id_from_directory_name("'N Sync - Bye"), 'Sbye')
+        first = ConvertFiles.construct_name_id_from_directory_name('Кино - Группа крови')
+        self.assertEqual(first, ConvertFiles.construct_name_id_from_directory_name('Кино - Группа крови'))
+        self.assertTrue(first.startswith('Song'))
+
     def test_song_year_normalisation(self):
         self.assertEqual(ConvertFiles._song_year('2002-05-01'), '2002')
         self.assertEqual(ConvertFiles._song_year(''), '2000')
