@@ -366,6 +366,7 @@ class RobustnessTest(unittest.TestCase):
         src = os.path.join(src_dir, 'Song - Test.mp4')
         write_bytes(src, b'video')
         with mock.patch.object(ConvertFiles, '_rad_path', 'radvideo64.exe'), \
+             mock.patch.object(ConvertFiles, '_bink_switch_set', None), \
              mock.patch.object(ConvertFiles.subprocess, 'run', fake_run):
             ok = ConvertFiles.create_video_bink(src, Path(self.tmp.name), 'X.bk2', None)
             ok2 = ConvertFiles.create_video_bink(src, Path(self.tmp.name), 'Y.bk2', 37)
@@ -378,6 +379,31 @@ class RobustnessTest(unittest.TestCase):
         self.assertEqual(args[4:], ['/V200', '/(1280', '/)720', '/L-1', '/D100', '/#'])
         self.assertIn('/D37', bink_calls[1])
         self.assertNotIn('My Songs with spaces', args[2])
+
+    def test_bink_tries_other_switch_sets_when_rad_rejects_the_line(self):
+        attempts = []
+
+        def fake_run(args, **kw):
+            if args[0] == 'radvideo64.exe':
+                attempts.append(list(args[4:]))
+                if len(attempts) == 1:
+                    return mock.Mock(returncode=8005, stdout='', stderr='')
+                write_bytes(args[3], b'x' * ConvertFiles.MIN_VALID_BK2_BYTES)
+                return mock.Mock(returncode=0, stdout='', stderr='')
+            write_bytes(args[-1], b'avi')
+            return mock.Mock(returncode=0, stdout='', stderr='')
+
+        src = os.path.join(self.tmp.name, 'in.mp4')
+        write_bytes(src, b'video')
+        with mock.patch.object(ConvertFiles, '_rad_path', 'radvideo64.exe'), \
+             mock.patch.object(ConvertFiles, '_bink_switch_set', None), \
+             mock.patch.object(ConvertFiles.subprocess, 'run', fake_run):
+            ok = ConvertFiles.create_video_bink(src, Path(self.tmp.name), 'X.bk2', 100,
+                                                duration=100.0, max_size_mb=50)
+        self.assertTrue(ok)
+        self.assertEqual(len(attempts), 2)
+        self.assertNotEqual(attempts[0], attempts[1])
+        self.assertIn('/D524288', attempts[1])
 
     def test_bink_data_rate_comes_from_the_video_size_limit(self):
         bink_calls = []
@@ -393,6 +419,7 @@ class RobustnessTest(unittest.TestCase):
         src = os.path.join(self.tmp.name, 'in.mp4')
         write_bytes(src, b'video')
         with mock.patch.object(ConvertFiles, '_rad_path', 'radvideo64.exe'), \
+             mock.patch.object(ConvertFiles, '_bink_switch_set', None), \
              mock.patch.object(ConvertFiles.subprocess, 'run', fake_run):
             ConvertFiles.create_video_bink(src, Path(self.tmp.name), 'X.bk2', 100,
                                            duration=100.0, max_size_mb=50)
@@ -408,6 +435,7 @@ class RobustnessTest(unittest.TestCase):
             return mock.Mock(stdout='', stderr='binkc error text')
 
         with mock.patch.object(ConvertFiles, '_rad_path', 'radvideo64.exe'), \
+             mock.patch.object(ConvertFiles, '_bink_switch_set', None), \
              mock.patch.object(ConvertFiles.subprocess, 'run', fake_run):
             ok = ConvertFiles.create_video_bink(src, Path(self.tmp.name), 'X.bk2', 100)
         self.assertFalse(ok)
