@@ -386,22 +386,6 @@ def _modern_genre(genre):
     return 'HipHop' if genre == 'Rap' else genre
 
 
-LANGUAGE_ALIASES = {'english': 'English', 'spanish': 'Spanish', 'español': 'Spanish', 'espanol': 'Spanish',
-                    'french': 'French', 'français': 'French', 'francais': 'French',
-                    'german': 'German', 'deutsch': 'German', 'korean': 'Korean'}
-
-
-def _song_language(txt_data):
-    """The json language must be one the game knows; a missing value breaks the song list."""
-    raw = str(txt_data.get('LANGUAGE', '') or '').strip().lower()
-    if not raw:
-        return 'English'
-    for alias, language in LANGUAGE_ALIASES.items():
-        if alias in raw:
-            return language
-    return 'Other'
-
-
 def _song_year(year):
     """Retail rows and the meta xml expect a plain year; txt files carry anything."""
     match = re.search(r'\d{4}', str(year))
@@ -467,7 +451,9 @@ def handle_xml_or_json(dlc_id, core_id, json_file_name, list_in_dir, txt_data,
             "artist": artist,
             "title": title,
             "gender": "Both",
-            "language": _song_language(txt_data),
+            # the retail 2025 json has no language (it lives in the vxla language layer); the key
+            # with a known value is kept because the Switch parser crashed on songs without it
+            "language": "English",
             "year": int(_song_year(year)),
             "timeless": "",
             "genre": _modern_genre(genre),
@@ -519,7 +505,7 @@ def add_song_to_json(dlc_id, json_file_name, song_data, cfg):
             with open(dest_json_file, 'r', encoding='utf-8') as f:
                 data = json.load(f)
         else:
-            data = {"name": json_file_name.split('_')[1].split('.')[0], "songs": []}
+            data = {"name": json_file_name.split('_')[1].split('.')[0].capitalize(), "songs": []}
 
     data['songs'].append(song_data)
     with _open_with_retry(dest_json_file, 'w', encoding='utf-8') as f:

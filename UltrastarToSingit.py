@@ -160,7 +160,7 @@ def merge_intervals(intervals):
 
 def map_data(us_data, song_duration, pitch_corr, input_file_name, ignore_medley=False):
     sing_it = {"text": [], "notes": [], "pages": [], "structure": [],
-               "is_duet": bool(us_data.get("is_duet"))}
+               "is_duet": bool(us_data.get("is_duet")), "language": _vxla_language(us_data)}
     bpm = float(us_data["BPM"].replace(',', '.'))
     if "GAP" in us_data:
         gap = float(us_data["GAP"].replace(',', '.')) / 1000
@@ -668,28 +668,73 @@ def _write_legacy_vxla_file(sing_it, song_duration):
     return root
 
 
+VXLA_LANGUAGE_ALIASES = {'english': 'english', 'spanish': 'spanish', 'español': 'spanish', 'espanol': 'spanish',
+                         'french': 'french', 'français': 'french', 'francais': 'french',
+                         'german': 'german', 'deutsch': 'german', 'korean': 'korean'}
+
+
+def _vxla_language(us_data):
+    """language layer of the 2024+ charts: the txt LANGUAGE tag, english when missing."""
+    raw = str(us_data.get('LANGUAGE', '') or '').strip().lower()
+    for alias, language in VXLA_LANGUAGE_ALIASES.items():
+        if alias in raw:
+            return language
+    return 'english'
+
+
+def _modern_segments(sing_it):
+    """segments layer of the 2024+ charts: the whole song as feat/'' parts cut at page starts.
+
+    The official charts sing the 'feat' (chorus) parts together and trade the others: a page
+    belongs to a chorus when its middle falls inside sing_it['structure'].
+    """
+    chorus = sing_it.get("structure") or []
+    segments = []
+    for page in sing_it["pages"]:
+        middle = page["t1"] + (page["t2"] - page["t1"]) / 2
+        value = "feat" if any(s["t1"] <= middle <= s["t2"] for s in chorus) else ""
+        if segments and segments[-1]["value"] == value:
+            segments[-1]["t2"] = page["t2"]
+        else:
+            segments.append({"t1": page["t1"], "t2": page["t2"], "value": value})
+    return segments
+
+
+def _modern_note_value(value):
+    """notes_full syllable without the UltraStar word spacing, golden suffix kept."""
+    match = re.match(r"#p(\d+)#\.(.*?)(#g5)?$", value)
+    if not match:
+        return value
+    pitch, lyric, golden = match.groups()
+    return "#p{0}#.{1}{2}".format(pitch, lyric.strip(), golden or "")
+
+
+def _chart_text(sing_it, notes):
+    """lyrics (text) entries of some notes: holds ('~') are not part of the chart text."""
+    spans = {(n["t1"], n["t2"]) for n in notes}
+    return [t for t in sing_it["text"] if (t["t1"], t["t2"]) in spans]
+
+
 def _write_modern_vxla_file(sing_it, song_duration):
-    # 2024+ layout of the published 3.0 charts: segments, pages, lyrics, notes_full
-    # (aligned with the notes) and the language layer last.
+    # 2024+ layout of the retail charts: segments, pages, lyrics (text) and notes_full
     root = ET.Element("AnnotationFile", version=VXLA_MODERN_VERSION)
 
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="segments")
-    if "structure" in sing_it and sing_it["structure"]:
-        # medley/genius matches can come out of order, the game reads segments in time order
-        write_intervals(sorted(sing_it["structure"], key=lambda s: s["t1"]), doc)
+    write_intervals(_modern_segments(sing_it), doc)
 
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="pages")
     write_intervals(sing_it["pages"], doc)
 
-    lyrics = [{"t1": n["t1"], "t2": n["t2"], "value": _note_lyric(n["value"])} for n in sing_it["notes"]]
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="lyrics")
-    write_intervals(lyrics, doc)
+    write_intervals(sing_it["text"], doc)
 
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="notes_full")
-    write_intervals(sing_it["notes"], doc)
+    write_intervals([{"t1": n["t1"], "t2": n["t2"], "value": _modern_note_value(n["value"])}
+                     for n in sing_it["notes"]], doc)
 
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="language")
-    ET.SubElement(doc, "Interval", t1="0.000", t2="{0:.3f}".format(song_duration), value="english")
+    ET.SubElement(doc, "Interval", t1="0.000", t2="{0:.3f}".format(song_duration),
+                  value=sing_it.get("language") or "english")
     return root
 
 
@@ -849,51 +894,50 @@ def write_duet_vxla_file(sing_it, filename, directory, auto_duet_for_solo=False)
 
 
 def write_feat_vxla_file(sing_it, filename, directory, auto_duet_for_solo=False, song_duration=None):
-    """Writes the <song>_feat.vxla 3.0 chart the 2024+ games load from Songs/vxla_feat.
+    """Writes the <song>_feat.vxla chart the 2024+ games load in duet/feat mode.
 
-    Same split as the 2022/2023 duet chart: P1 goes to lyrics/notes_full and P2 to
-    lyrics2/notes2_full, the chorus stays in segments for both singers.
+    The retail feat chart is the normal one (full song as voice 1, same segments with the
+    chorus marked 'feat') plus the second singer as voice 2: notes2_full, lyrics2 and pages2.
     """
     if not sing_it.get("is_duet") and not auto_duet_for_solo:
         return False
     if not sing_it["notes"]:
         return False
-    player_one, player_two = _duet_players(sing_it)
-    if not player_one:
+    _, player_two = _duet_players(sing_it)
+    if not player_two:
         return False
 
     root = ET.Element("AnnotationFile", version=VXLA_MODERN_VERSION)
 
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="segments")
-    if "structure" in sing_it and sing_it["structure"]:
-        # medley/genius matches can come out of order, the game reads segments in time order
-        write_intervals(sorted(sing_it["structure"], key=lambda s: s["t1"]), doc)
+    write_intervals(_modern_segments(sing_it), doc)
 
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="pages")
     write_intervals(sing_it["pages"], doc)
 
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="lyrics")
-    write_intervals([{"t1": n["t1"], "t2": n["t2"], "value": _note_lyric(n["value"])}
-                     for n in player_one], doc)
+    write_intervals(sing_it["text"], doc)
 
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="notes_full")
-    write_intervals(player_one, doc)
+    write_intervals([{"t1": n["t1"], "t2": n["t2"], "value": _modern_note_value(n["value"])}
+                     for n in sing_it["notes"]], doc)
 
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="pages2")
     write_intervals(sing_it["pages"], doc)
 
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="lyrics2")
-    write_intervals([{"t1": n["t1"], "t2": n["t2"], "value": _note_lyric(n["value"])}
-                     for n in player_two], doc)
+    write_intervals(_chart_text(sing_it, player_two), doc)
 
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="notes2_full")
-    write_intervals(player_two, doc)
+    write_intervals([{"t1": n["t1"], "t2": n["t2"], "value": _modern_note_value(n["value"])}
+                     for n in player_two], doc)
 
     if song_duration is None:
         spans = [n["t2"] for n in sing_it["notes"]] + [p["t2"] for p in sing_it["pages"]]
         song_duration = max(spans) if spans else 0.0
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="language")
-    ET.SubElement(doc, "Interval", t1="0.000", t2="{0:.3f}".format(song_duration), value="english")
+    ET.SubElement(doc, "Interval", t1="0.000", t2="{0:.3f}".format(song_duration),
+                  value=sing_it.get("language") or "english")
 
     _save_modern_root(root, filename, directory)
     return True
