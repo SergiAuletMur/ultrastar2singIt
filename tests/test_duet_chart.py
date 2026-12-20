@@ -446,6 +446,33 @@ class EndToEndTest(unittest.TestCase):
         p2 = {(a, b) for a, b, _ in iv['notes2']}
         self.assertTrue(chorus_notes <= p1 & p2)
 
+    def test_chart_longer_than_the_audio_has_no_invalid_page(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            txt_path = os.path.join(tmp, 'test.txt')
+            write_ultrastar_txt(txt_path, 10, chorus_lines=(4, 5))
+            sing_it = U.main(txt_path, song_duration=1.0, pitch_corr=0, s='test',
+                             directory=tmp, output_type=U.JSON, ignore_medley=False)
+        pages = sing_it["pages"]
+        self.assertTrue(pages)
+        for page in pages:
+            self.assertLess(page["t1"], page["t2"])
+
+    def test_repeated_page_break_does_not_make_an_empty_page(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            txt_path = os.path.join(tmp, 'test.txt')
+            with open(txt_path, 'w') as f:
+                f.write('\n'.join(['#TITLE:T', '#ARTIST:A', '#BPM:120', '#GAP:0',
+                                   '#MEDLEYSTARTBEAT:0', '#MEDLEYENDBEAT:4',
+                                   ': 0 2 1 hello', ': 2 2 1 world', '- 4', '- 4', '- 2',
+                                   ': 4 2 1 again', 'E']) + '\n')
+            sing_it = U.main(txt_path, song_duration=30.0, pitch_corr=0, s='t',
+                             directory=tmp, output_type=U.JSON, ignore_medley=False)
+        pages = sing_it["pages"]
+        self.assertTrue(pages)
+        for page in pages:
+            self.assertLess(page["t1"], page["t2"])
+        self.assertEqual(pages[-1]["t2"], 30.0)
+
     def test_txt_to_modern_solo_and_feat_charts(self):
         with tempfile.TemporaryDirectory() as tmp:
             txt_path = os.path.join(tmp, 'test.txt')
