@@ -237,7 +237,7 @@ class JsonConversionTest(unittest.TestCase):
             self.addCleanup(patch.stop)
 
     @staticmethod
-    def bink(file, list_in_dir, output_video_file_name, compression_percentage):
+    def bink(file, list_in_dir, output_video_file_name, compression_percentage, duration=None, max_size_mb=None):
         write_bytes(os.path.join(os.fspath(list_in_dir), output_video_file_name), b'bk2')
 
     def run_conversion(self):
@@ -349,17 +349,21 @@ class RobustnessTest(unittest.TestCase):
         with open(path) as f:
             self.assertEqual(f.read().splitlines(), ['OldSong', 'TAsong'])
 
-    def test_bink_encodes_from_a_plain_temp_folder(self):
-        calls = []
+    def test_bink_encodes_from_mjpeg_avi_in_a_temp_folder(self):
+        bink_calls = []
 
         def fake_run(args, **kw):
-            calls.append(args)
-            write_bytes(args[3], b'x' * ConvertFiles.MIN_VALID_BK2_BYTES)
+            if args[0] == 'radvideo64.exe':
+                bink_calls.append(args)
+                write_bytes(args[3], b'x' * ConvertFiles.MIN_VALID_BK2_BYTES)
+            else:  # the ffmpeg pass that builds the MJPEG AVI
+                self.assertIn('mjpeg', args)
+                write_bytes(args[-1], b'avi')
             return mock.Mock()
 
         src_dir = os.path.join(self.tmp.name, 'My Songs with spaces')
         os.makedirs(src_dir)
-        src = os.path.join(src_dir, 'Song - Test.webm')
+        src = os.path.join(src_dir, 'Song - Test.mp4')
         write_bytes(src, b'video')
         with mock.patch.object(ConvertFiles, '_rad_path', 'radvideo64.exe'), \
              mock.patch.object(ConvertFiles.subprocess, 'run', fake_run):
@@ -368,18 +372,43 @@ class RobustnessTest(unittest.TestCase):
         self.assertTrue(ok)
         self.assertTrue(ok2)
         self.assertTrue(os.path.isfile(os.path.join(self.tmp.name, 'X.bk2')))
-        args = calls[0]
-        self.assertEqual(os.path.basename(args[2]), 'input.webm')
+        args = bink_calls[0]
+        self.assertEqual(os.path.basename(args[2]), 'input.avi')
         self.assertEqual(os.path.basename(args[3]), 'output.bk2')
         self.assertEqual(args[4:], ['/V200', '/(1280', '/)720', '/L-1', '/D100', '/#'])
-        self.assertIn('/D37', calls[1])
+        self.assertIn('/D37', bink_calls[1])
         self.assertNotIn('My Songs with spaces', args[2])
+
+    def test_bink_data_rate_comes_from_the_video_size_limit(self):
+        bink_calls = []
+
+        def fake_run(args, **kw):
+            if args[0] == 'radvideo64.exe':
+                bink_calls.append(args)
+                write_bytes(args[3], b'x' * ConvertFiles.MIN_VALID_BK2_BYTES)
+            else:
+                write_bytes(args[-1], b'avi')
+            return mock.Mock(stdout='', stderr='')
+
+        src = os.path.join(self.tmp.name, 'in.mp4')
+        write_bytes(src, b'video')
+        with mock.patch.object(ConvertFiles, '_rad_path', 'radvideo64.exe'), \
+             mock.patch.object(ConvertFiles.subprocess, 'run', fake_run):
+            ConvertFiles.create_video_bink(src, Path(self.tmp.name), 'X.bk2', 100,
+                                           duration=100.0, max_size_mb=50)
+        self.assertIn('/D524288', bink_calls[0])  # 50 MB over 100 s, bytes per second
 
     def test_bink_failure_does_not_create_the_bk2(self):
         src = os.path.join(self.tmp.name, 'in.mp4')
         write_bytes(src, b'video')
+
+        def fake_run(args, **kw):
+            if args[0] != 'radvideo64.exe':
+                write_bytes(args[-1], b'avi')
+            return mock.Mock(stdout='', stderr='binkc error text')
+
         with mock.patch.object(ConvertFiles, '_rad_path', 'radvideo64.exe'), \
-             mock.patch.object(ConvertFiles.subprocess, 'run', lambda args, **kw: mock.Mock()):
+             mock.patch.object(ConvertFiles.subprocess, 'run', fake_run):
             ok = ConvertFiles.create_video_bink(src, Path(self.tmp.name), 'X.bk2', 100)
         self.assertFalse(ok)
         self.assertFalse(os.path.exists(os.path.join(self.tmp.name, 'X.bk2')))
