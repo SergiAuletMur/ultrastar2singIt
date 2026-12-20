@@ -22,6 +22,9 @@ DUET_LAYERS = ['challenge', 'pages', 'lyrics', 'lyrics_cut', 'notes',
                'pages2', 'lyrics2', 'lyrics2_cut', 'notes2']
 SOLO_LAYERS = ['structure', 'challenge', 'pages', 'lyrics', 'lyrics_cut',
                'notes', 'notes_golden']
+MODERN_SOLO_LAYERS = ['segments', 'pages', 'lyrics', 'notes_full']
+MODERN_FEAT_LAYERS = ['segments', 'pages', 'lyrics', 'notes_full',
+                      'pages2', 'lyrics2', 'notes2_full']
 
 
 def song(lines, chorus=(), gap=0.2, line_len=2.0, pause_after=None, pause=3.0):
@@ -191,6 +194,15 @@ class DuetChartTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertFalse(U.write_duet_vxla_file(empty, 'x_duet.vxla', tmp, auto_duet_for_solo=True))
 
+    def test_duet_with_only_player_two_is_split_automatically(self):
+        sing_it = song(["a", "b", "c"])
+        sing_it["is_duet"] = True
+        for note in sing_it["notes"]:
+            note["player"] = 2
+        _, _, iv = self.write_chart(sing_it)
+        self.assertTrue(len(iv['notes']))
+        self.assertTrue(len(iv['notes2']))
+
     def test_p1_p2_markers_are_used_as_is(self):
         sing_it = song(["a", "b", "c"])
         sing_it["is_duet"] = True
@@ -224,6 +236,134 @@ class SoloChartTest(unittest.TestCase):
                       {(a, b) for a, b, _ in iv['notes']})
         self.assertEqual(iv['challenge'][0][0], r3(min(n["t1"] for n in sing_it["notes"])))
         self.assertEqual(iv['challenge'][0][1], r3(max(n["t2"] for n in sing_it["notes"])))
+
+
+class ModernChartTest(unittest.TestCase):
+    """2024+ charts (Let's Sing 2025): 3.0 layout with the feat chart in vxla_feat."""
+
+    def write_solo(self, sing_it):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        U.write_vxla_file(sing_it, 'x.vxla', tmp.name, 10.0, U.JSON)
+        return layers_of(os.path.join(tmp.name, 'x.vxla'))
+
+    def write_feat(self, sing_it):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.assertTrue(U.write_feat_vxla_file(sing_it, 'x_feat.vxla', tmp.name, auto_duet_for_solo=True))
+        return layers_of(os.path.join(tmp.name, 'x_feat.vxla'))
+
+    def test_solo_layout_of_the_2024_charts(self):
+        sing_it = song(["a", "b", "c"])
+        sing_it["notes"][0]["value"] += "#g5"
+        root, layers, iv = self.write_solo(sing_it)
+        self.assertEqual(root.get('version'), '3.0')
+        self.assertEqual(list(layers), MODERN_SOLO_LAYERS)
+        self.assertEqual([v for _, _, v in iv['notes_full']], [n["value"] for n in sing_it["notes"]])
+        self.assertEqual(len(iv['lyrics']), len(iv['notes_full']))
+        for _, _, value in iv['lyrics']:
+            self.assertNotIn('#p', value)
+            self.assertNotIn('#g5', value)
+        self.assertIn('#g5', iv['notes_full'][0][2])
+
+    def test_segments_are_sorted_by_time(self):
+        sing_it = song(["a", "b", "c", "d"])
+        sing_it["structure"] = [{"t1": 6.0, "t2": 8.0, "value": "feat"},
+                                {"t1": 0.0, "t2": 1.0, "value": "feat"}]
+        _, _, solo = self.write_solo(sing_it)
+        _, _, feat = self.write_feat(sing_it)
+        for iv in (solo, feat):
+            self.assertEqual([a for a, _, _ in iv['segments']], [0.0, 6.0])
+
+    def test_modern_file_is_utf8_with_declaration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sing_it = song(["a", "b"])
+            sing_it["notes"][0]["value"] = "#p60#.canción-"
+            U.write_vxla_file(sing_it, 'x.vxla', tmp, 10.0, U.JSON)
+            with open(os.path.join(tmp, 'x.vxla'), 'rb') as f:
+                raw = f.read()
+        self.assertTrue(raw.startswith(b'<?xml version="1.0" encoding="UTF-8"?>'))
+        self.assertIn('canción'.encode('utf-8'), raw)
+        # the 3.0 charts are converted on Windows: same CRLF line endings
+        self.assertIn(b'\r\n', raw)
+
+    def test_feat_layout_of_the_2024_charts(self):
+        sing_it = song([f"line{i}" for i in range(6)], chorus=(2, 3))
+        root, layers, iv = self.write_feat(sing_it)
+        self.assertEqual(root.get('version'), '3.0')
+        self.assertEqual(list(layers), MODERN_FEAT_LAYERS)
+        for name in ('notes_full', 'notes2_full'):
+            for _, _, value in iv[name]:
+                self.assertTrue(value.startswith('#p'), value)
+        for name in ('lyrics', 'lyrics2'):
+            for _, _, value in iv[name]:
+                self.assertNotIn('#p', value)
+        self.assertTrue(len(iv['notes_full']) and len(iv['notes2_full']))
+
+    def test_feat_lyrics_and_notes_counts_match(self):
+        sing_it = song([f"line{i}" for i in range(6)], chorus=(2, 3))
+        _, _, iv = self.write_feat(sing_it)
+        self.assertEqual(len(iv['lyrics']), len(iv['notes_full']))
+        self.assertEqual(len(iv['lyrics2']), len(iv['notes2_full']))
+
+    def test_feat_union_of_players_is_the_song(self):
+        sing_it = song([f"line{i}" for i in range(6)], chorus=(2, 3))
+        _, _, iv = self.write_feat(sing_it)
+        p1 = {(a, b) for a, b, _ in iv['notes_full']}
+        p2 = {(a, b) for a, b, _ in iv['notes2_full']}
+        self.assertEqual(p1 | p2, {(r3(n["t1"]), r3(n["t2"])) for n in sing_it["notes"]})
+        chorus_notes = {(r3(n["t1"]), r3(n["t2"])) for n in sing_it["notes"]
+                        if any(s["t1"] <= (n["t1"] + n["t2"]) / 2 <= s["t2"] for s in sing_it["structure"])}
+        self.assertTrue(chorus_notes)
+        self.assertTrue(chorus_notes <= p1 & p2)
+
+    def test_feat_pages_shared_by_both_players(self):
+        sing_it = song(["a", "b", "c", "d"])
+        _, _, iv = self.write_feat(sing_it)
+        expected = [(r3(p["t1"]), r3(p["t2"])) for p in sing_it["pages"]]
+        self.assertEqual([(a, b) for a, b, _ in iv['pages']], expected)
+        self.assertEqual([(a, b) for a, b, _ in iv['pages2']], expected)
+
+    def test_feat_p1_p2_markers_are_used_as_is(self):
+        sing_it = song(["a", "b", "c"])
+        sing_it["is_duet"] = True
+        sing_it["notes"][0]["player"] = 1
+        sing_it["notes"][1]["player"] = 1
+        sing_it["notes"][2]["player"] = 2
+        sing_it["notes"][3]["player"] = 2
+        sing_it["notes"][4]["player"] = 1
+        sing_it["notes"][5]["player"] = 1
+        _, _, iv = self.write_feat(sing_it)
+        self.assertEqual(len(iv['notes_full']), 4)
+        self.assertEqual(len(iv['notes2_full']), 2)
+
+    def test_feat_keeps_golden_notes(self):
+        sing_it = song(["a", "b", "c", "d"], chorus=(1,))
+        for note in sing_it["notes"]:
+            note["value"] += "#g5"
+        _, _, iv = self.write_feat(sing_it)
+        values = [v for _, _, v in iv['notes_full']] + [v for _, _, v in iv['notes2_full']]
+        self.assertTrue(values)
+        self.assertTrue(all('#g5' in v for v in values))
+
+    def test_feat_with_only_player_two_is_split_automatically(self):
+        sing_it = song(["a", "b", "c"])
+        sing_it["is_duet"] = True
+        for note in sing_it["notes"]:
+            note["player"] = 2
+        _, _, iv = self.write_feat(sing_it)
+        self.assertTrue(len(iv['notes_full']))
+        self.assertTrue(len(iv['notes2_full']))
+
+    def test_feat_no_notes_returns_false(self):
+        empty = {"text": [], "notes": [], "pages": [], "structure": [], "is_duet": False}
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertFalse(U.write_feat_vxla_file(empty, 'x_feat.vxla', tmp, auto_duet_for_solo=True))
+
+    def test_feat_needs_a_duet_without_auto_split(self):
+        sing_it = song(["a", "b"])
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertFalse(U.write_feat_vxla_file(sing_it, 'x_feat.vxla', tmp, auto_duet_for_solo=False))
 
 
 WORDS = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel',
@@ -269,6 +409,24 @@ class EndToEndTest(unittest.TestCase):
         p1 = {(a, b) for a, b, _ in iv['notes']}
         p2 = {(a, b) for a, b, _ in iv['notes2']}
         self.assertTrue(chorus_notes <= p1 & p2)
+
+    def test_txt_to_modern_solo_and_feat_charts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            txt_path = os.path.join(tmp, 'test.txt')
+            write_ultrastar_txt(txt_path, 10, chorus_lines=(4, 5))
+            sing_it = U.main(txt_path, song_duration=60.0, pitch_corr=0, s='test',
+                             directory=tmp, output_type=U.JSON, ignore_medley=False)
+            self.assertTrue(U.write_feat_vxla_file(sing_it, 'test_feat.vxla', tmp, auto_duet_for_solo=True))
+            _, solo_layers, solo_iv = layers_of(os.path.join(tmp, 'test.vxla'))
+            _, feat_layers, feat_iv = layers_of(os.path.join(tmp, 'test_feat.vxla'))
+        self.assertEqual(list(solo_layers), MODERN_SOLO_LAYERS)
+        self.assertEqual(list(feat_layers), MODERN_FEAT_LAYERS)
+        self.assertEqual(len(solo_iv['lyrics']), len(solo_iv['notes_full']))
+        self.assertEqual(len(feat_iv['lyrics']), len(feat_iv['notes_full']))
+        self.assertEqual(len(feat_iv['lyrics2']), len(feat_iv['notes2_full']))
+        p1 = {(a, b) for a, b, _ in feat_iv['notes_full']}
+        p2 = {(a, b) for a, b, _ in feat_iv['notes2_full']}
+        self.assertEqual(p1 | p2, {(r3(n["t1"]), r3(n["t2"])) for n in sing_it["notes"]})
 
 
 @unittest.skipUnless(os.path.exists(RETAIL_DUET), 'retail reference chart not available')

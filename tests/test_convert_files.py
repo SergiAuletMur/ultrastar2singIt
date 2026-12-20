@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest import mock
 
@@ -19,6 +20,7 @@ from ConfigLoader import load_default_config
 
 DLC_ID = '0100CC30149B9003'
 CORE_ID = '0100CC30149B8000'
+JSON_DLC_ID = '01001C101ED11004'  # Let's Sing 2025 International Hits (songs_int.json)
 WORDS = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel',
          'india', 'juliet', 'kilo', 'lima', 'mike', 'november', 'oscar', 'papa']
 
@@ -46,6 +48,15 @@ def write_txt(path, year='2002'):
 def write_bytes(path, data=b'cached'):
     with open(path, 'wb') as f:
         f.write(data)
+
+
+def write_duet_txt(path, word='multiword'):
+    out = ['#TITLE:Test Song', '#ARTIST:Test Artist', '#BPM:120', '#GAP:0', '#YEAR:2002',
+           '#MEDLEYSTARTBEAT:0', '#MEDLEYENDBEAT:4',
+           'P1', f': 0 2 1 {word}', ': 2 2 1 end',
+           'P2', f': 4 2 1 {word}', ': 6 2 1 end', 'E']
+    with open(path, 'w') as f:
+        f.write('\n'.join(out) + '\n')
 
 
 def make_song(input_dir, dir_name, *, audio=True, image=True, video=True, year='2002'):
@@ -179,6 +190,106 @@ class ConvertFilesTest(unittest.TestCase):
         ConvertFiles.main(cfg, progress_callback=lambda cur, total: calls.append((cur, total)))
         self.assertEqual(calls[-1], (2, 2))
 
+    def test_multi_txt_is_converted_as_duet(self):
+        dir_name = 'Test Artist - Multi Song'
+        song_dir = os.path.join(self.input_dir, dir_name)
+        os.makedirs(song_dir)
+        name_id = ConvertFiles.construct_name_id_from_directory_name(dir_name)
+        write_txt(os.path.join(song_dir, dir_name + '.txt'))
+        write_duet_txt(os.path.join(song_dir, dir_name + ' [MULTI].txt'))
+        write_bytes(os.path.join(song_dir, dir_name + '.jpg'), b'jpg')
+        for suffix in ('.png', '_InGameLoading.png', '_long.png'):
+            write_bytes(os.path.join(song_dir, name_id + suffix))
+        for suffix in ('.ogg', '_preview.ogg', '_instru.ogg'):
+            write_bytes(os.path.join(song_dir, name_id + suffix))
+        for suffix in ('.mp4', '_cover.mp4'):
+            write_bytes(os.path.join(song_dir, name_id + suffix))
+        self.run_conversion()
+        duet = os.path.join(self.output_dir, DLC_ID, 'romfs', 'Songs', 'vxla_duet', name_id + '_duet.vxla')
+        self.assertTrue(os.path.isfile(duet))
+        with open(duet, encoding='utf-8', errors='ignore') as f:
+            text = f.read()
+        self.assertIn('multiword', text)
+        self.assertNotIn('alpha', text)
+        root = ET.parse(duet).getroot()
+        layers = {layer.get('name'): layer for layer in root.findall('IntervalLayer')}
+        self.assertEqual(len(layers['notes'].findall('Interval')), 2)
+        self.assertEqual(len(layers['notes2'].findall('Interval')), 2)
+
+
+class JsonConversionTest(unittest.TestCase):
+    """2024+ path (Let's Sing 2025): songs_XX.json and the _feat.vxla duet chart."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.input_dir = os.path.join(self.tmp.name, 'in')
+        self.output_dir = os.path.join(self.tmp.name, 'out')
+        os.makedirs(self.input_dir)
+        patches = [
+            mock.patch.object(ConvertFiles, 'get_duration', lambda path: 200.0),
+            mock.patch.object(ConvertFiles.PitchAnalyzer, 'get_pitch_correction_suggestion_fast', lambda *a, **k: 0),
+            mock.patch.object(ConvertFiles.PitchAnalyzer, 'get_pitch_correction_suggestion_slow', lambda *a, **k: 0),
+            mock.patch.object(ConvertFiles, 'is_video_still_image', lambda file: False),
+            mock.patch.object(ConvertFiles, 'create_video_bink', self.bink),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    @staticmethod
+    def bink(file, list_in_dir, output_video_file_name, compression_percentage, quality):
+        write_bytes(os.path.join(os.fspath(list_in_dir), output_video_file_name), b'bk2')
+
+    def run_conversion(self):
+        cfg = load_default_config()
+        cfg.folders.input = self.input_dir
+        cfg.folders.output = self.output_dir
+        cfg.dlc.id = JSON_DLC_ID
+        cfg.core.id = ''
+        cfg.dlc.json_name = ''
+        ConvertFiles.main(cfg)
+
+    def test_song_gets_feat_chart_and_json_row(self):
+        name_id = make_song(self.input_dir, 'Test Artist - Duet Song')
+        self.run_conversion()
+        romfs = os.path.join(self.output_dir, JSON_DLC_ID, 'romfs')
+        self.assertTrue(os.path.isfile(os.path.join(romfs, 'Songs', 'vxla', name_id + '.vxla')))
+        self.assertTrue(os.path.isfile(os.path.join(romfs, 'Songs', 'videos', name_id + '.bk2')))
+        feat_path = os.path.join(romfs, 'Songs', 'vxla_feat', name_id + '_feat.vxla')
+        self.assertTrue(os.path.isfile(feat_path))
+
+        root = ET.parse(feat_path).getroot()
+        self.assertEqual(root.get('version'), '3.0')
+        layers = [layer.get('name') for layer in root.findall('IntervalLayer')]
+        self.assertEqual(layers, ['segments', 'pages', 'lyrics', 'notes_full',
+                                  'pages2', 'lyrics2', 'notes2_full'])
+        for layer_name in ('notes_full', 'notes2_full'):
+            layer = root.find("IntervalLayer[@name='%s']" % layer_name)
+            self.assertTrue(len(layer.findall('Interval')), layer_name)
+
+        with open(os.path.join(romfs, 'songs_int.json'), encoding='utf-8') as f:
+            data = json.load(f)
+        self.assertEqual(data['name'], 'int')
+        song = data['songs'][0]
+        self.assertEqual(song['id'], name_id)
+        self.assertEqual(song['bpm'], 120)
+        self.assertEqual(song['language'], '')
+        # retail never leaves cover empty, and the game loads this json without the key
+        self.assertNotIn('cover', song)
+        with open(os.path.join(romfs, 'name.txt'), encoding='utf-8') as f:
+            self.assertEqual(f.read().splitlines(), ['songs_int'])
+
+    def test_song_without_audio_is_skipped(self):
+        make_song(self.input_dir, 'Test Artist - Good Song')
+        make_song(self.input_dir, 'Test Artist - No Audio', audio=False, video=False)
+        self.run_conversion()
+        romfs = os.path.join(self.output_dir, JSON_DLC_ID, 'romfs')
+        with open(os.path.join(romfs, 'songs_int.json'), encoding='utf-8') as f:
+            self.assertEqual([s['id'] for s in json.load(f)['songs']], ['TAgoodsong'])
+        skipped_id = ConvertFiles.construct_name_id_from_directory_name('Test Artist - No Audio')
+        self.assertFalse(os.path.exists(os.path.join(romfs, 'Songs', 'vxla_feat', skipped_id + '_feat.vxla')))
+
 
 class RobustnessTest(unittest.TestCase):
 
@@ -238,6 +349,24 @@ class RobustnessTest(unittest.TestCase):
         ConvertFiles._append_line(path, 'TAsong')
         with open(path) as f:
             self.assertEqual(f.read().splitlines(), ['OldSong', 'TAsong'])
+
+    def test_multi_txt_is_picked_last(self):
+        song_dir = Path(self.tmp.name) / 'song'
+        song_dir.mkdir()
+        (song_dir / 'Artist - Song.txt').write_text('x')
+        (song_dir / 'Artist - Song [DUET].txt').write_text('x')
+        (song_dir / 'Artist - Song [MULTI].txt').write_text('x')
+        self.assertEqual(ConvertFiles._sorted_txt_files(song_dir)[-1].name, 'Artist - Song [MULTI].txt')
+
+    def test_existing_dlc_song_ids_reads_json(self):
+        json_path = os.path.join(self.tmp.name, 'songs_int.json')
+        with open(json_path, 'w', encoding='utf-8') as f:
+            json.dump({'name': 'int', 'songs': [{'id': 'RetailSong'}]}, f)
+        cfg = load_default_config()
+        cfg.conversion_tweaks.enable = True
+        cfg.conversion_tweaks.dlc_songs.include = True
+        cfg.conversion_tweaks.dlc_songs.songs_json_path = json_path
+        self.assertEqual(ConvertFiles._existing_dlc_song_ids(cfg), {'RetailSong'})
 
     def test_delete_output_folder_failure_aborts_conversion(self):
         cfg = load_default_config()
