@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import json
 import logging
 import os
@@ -177,7 +178,11 @@ def construct_name_id_from_directory_name(dir_long_name) -> str:
     artist_caps = [word[0].upper() for word in artist_dir_name.split()]
     artist_cap = ''.join(artist_caps)
     title_lower = ''.join(e.lower() for e in title_dir_name if e.isalnum())
-    return artist_cap + title_lower
+    # the game only takes plain ASCII letters and digits as song ids
+    song_id = ''.join(c for c in artist_cap + title_lower if c.isascii() and c.isalnum())
+    if not song_id:
+        song_id = 'Song' + hashlib.md5(dir_long_name.encode('utf-8')).hexdigest()[:8]
+    return song_id
 
 
 def strip_accents(s):
