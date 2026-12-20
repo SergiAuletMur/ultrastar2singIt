@@ -359,8 +359,74 @@ class RobustnessTest(unittest.TestCase):
     def test_pitch_values_without_notes(self):
         txt = {'notes': [['F', '0', '4', '1', 'la', 0]]}
         self.assertEqual(PitchAnalyzer.get_txt_pitch_values(txt),
-                         {'average': 0, 'min': 0, 'max': 0, 'median': 0})
-        self.assertEqual(PitchAnalyzer.get_pitch_correction_suggestion_fast(txt, 43, 81), 48)
+                         {'average': 0, 'min': 0, 'max': 0, 'median': 0, 'count': 0, 'all': []})
+        self.assertEqual(PitchAnalyzer.get_pitch_correction_suggestion_fast(txt, 43, 81), 0)
+
+    def test_pitch_correction_shifts_whole_octaves_into_the_game_range(self):
+        def txt(*pitches):
+            return {'notes': [[':', '0', '4', str(p), 'la'] for p in pitches]}
+        # typical UltraStar files (octave 0) keep the usual +48
+        self.assertEqual(PitchAnalyzer.get_pitch_correction_suggestion_fast(txt(1, 5, 10, 12), 43, 81), 48)
+        # notes already in range are left alone
+        self.assertEqual(PitchAnalyzer.get_pitch_correction_suggestion_fast(txt(60, 62, 64), 43, 81), 0)
+        # high notes move down octaves instead of being pushed out of range with +48
+        self.assertEqual(PitchAnalyzer.get_pitch_correction_suggestion_fast(txt(80, 85, 95), 43, 81), -24)
+        # an explicit offset written by the extractors wins
+        explicit = txt(1, 5)
+        explicit['LETSSINGPITCHOFFSET'] = '36'
+        self.assertEqual(PitchAnalyzer.get_pitch_correction_suggestion_fast(explicit, 43, 81), 36)
+
+    def test_txt_parser_is_case_insensitive_and_tolerates_a_missing_lyric(self):
+        import UltrastarToSingit
+        path = os.path.join(self.tmp.name, 'song.txt')
+        with open(path, 'w') as f:
+            f.write('\n'.join(['#title:Lower', '#artist:A', '#bpm:120', '#gap:0',
+                               '#medleystartbeat:0', '#medleyendbeat:4',
+                               ': 0 4 60 hello', ': 4 4 62', 'E']) + '\n')
+        data = UltrastarToSingit.parse_file(path)
+        self.assertEqual(data['BPM'], '120')
+        self.assertEqual(data['TITLE'], 'Lower')
+        sing_it = UltrastarToSingit.map_data(data, 30.0, 0, input_file_name=path)
+        self.assertEqual(len(sing_it['notes']), 2)
+
+    def test_lyrics_keep_accents_in_the_modern_charts_only(self):
+        import UltrastarToSingit
+        path = os.path.join(self.tmp.name, 'song.txt')
+        with open(path, 'w') as f:
+            f.write('\n'.join(['#TITLE:Canción', '#ARTIST:A', '#BPM:120', '#GAP:0',
+                               '#MEDLEYSTARTBEAT:0', '#MEDLEYENDBEAT:4',
+                               ': 0 4 60 corazón', ': 4 4 62 niño', 'E']) + '\n')
+        modern = UltrastarToSingit.main(path, song_duration=30.0, pitch_corr=0, s='m',
+                                        directory=self.tmp.name, output_type=UltrastarToSingit.JSON,
+                                        ignore_medley=False)
+        legacy = UltrastarToSingit.main(path, song_duration=30.0, pitch_corr=0, s='l',
+                                        directory=self.tmp.name, output_type=UltrastarToSingit.XML,
+                                        ignore_medley=False)
+        self.assertTrue(any('corazón' in n['value'] for n in modern['notes']))
+        self.assertTrue(all('corazón' not in n['value'] for n in legacy['notes']))
+
+    def test_source_files_skip_the_converted_cache(self):
+        song_dir = Path(self.tmp.name) / 'song'
+        song_dir.mkdir()
+        for name in ('Clip.mp4', 'Asong.mp4', 'Asong_cover.mp4'):
+            write_bytes(os.path.join(song_dir, name), b'x')
+        mp4s = [p for p in song_dir.iterdir() if p.suffix == '.mp4']
+        self.assertEqual([p.name for p in ConvertFiles._source_files(mp4s, 'Asong')], ['Clip.mp4'])
+        caches = [p for p in mp4s if p.name.startswith('Asong')]
+        self.assertEqual([p.name for p in ConvertFiles._source_files(caches, 'Asong')],
+                         ['Asong.mp4', 'Asong_cover.mp4'])
+
+    def test_held_note_space_ends_the_word_in_the_lyrics(self):
+        import UltrastarToSingit
+        path = os.path.join(self.tmp.name, 'song.txt')
+        with open(path, 'w') as f:
+            f.write('\n'.join(['#TITLE:T', '#ARTIST:A', '#BPM:120', '#GAP:0',
+                               '#MEDLEYSTARTBEAT:0', '#MEDLEYENDBEAT:4',
+                               ': 0 4 60 side', ': 4 4 60 ~ ', ': 8 4 60 by', 'E']) + '\n')
+        sing_it = UltrastarToSingit.main(path, song_duration=30.0, pitch_corr=0, s='t',
+                                         directory=self.tmp.name, output_type=UltrastarToSingit.JSON,
+                                         ignore_medley=False)
+        self.assertEqual([t['value'] for t in sing_it['text']], ['side ', 'by'])
 
     def test_cli_flags_enable_tweaks(self):
         captured = {}
