@@ -348,24 +348,33 @@ def create_video(file, list_in_dir, output_video_file_name, target_bitrate_kbps,
         os.remove(log_file)
 
 
+def _bink_input(kind, file, temp_dir):
+    """Clip handed to binkc, in a temporary folder with plain names (special characters and
+    spaces in the paths open its syntax window). Some RAD builds open only one of the formats."""
+    video_filter = 'scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,fps=25'
+    if kind == 'mp4':
+        path = os.path.join(temp_dir, 'input.mp4')
+        shutil.copy2(file, path)
+        return path
+    if kind == 'mjpeg':
+        path = os.path.join(temp_dir, 'input.avi')
+        ffmpeg_cmd = [_ffmpeg_path, '-y', '-i', file, '-c:v', 'mjpeg', '-q:v', '2', '-an', '-vf', video_filter, path]
+    else:  # x264 avi without B-frames: the intermediate the linux fork feeds to binkc
+        path = os.path.join(temp_dir, 'input_x264.avi')
+        ffmpeg_cmd = [_ffmpeg_path, '-y', '-i', file, '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '0',
+                      '-crf', '12', '-an', '-vf', video_filter, path]
+    subprocess.run(ffmpeg_cmd, capture_output=True, text=True)
+    return path if os.path.exists(path) else None
+
+
 def create_video_bink(file, list_in_dir, output_video_file_name, compression_percentage,
                       duration=None, max_size_mb=None):
     global _bink_switch_set
     if not _rad_path:
         logger.error("RAD Video Tools path not configured - cannot create .bk2 video")
         return False
-    # binkc reads AVI through its own codecs: H.264 MP4 fails to open without a DirectShow
-    # H.264 decoder, and special characters (spaces included) in the paths open its syntax
-    # window, so the clip is re-encoded as MJPEG AVI in a temporary folder with plain names
     with tempfile.TemporaryDirectory() as temp_dir:
-        temp_in = os.path.join(temp_dir, 'input.avi')
         temp_out = os.path.join(temp_dir, 'output.bk2')
-        ffmpeg_cmd = [_ffmpeg_path, '-y', '-i', file, '-c:v', 'mjpeg', '-q:v', '2', '-an', '-vf',
-                      'scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,fps=25', temp_in]
-        subprocess.run(ffmpeg_cmd, capture_output=True, text=True)
-        if not os.path.exists(temp_in):
-            logger.error(f"could not prepare the binkc input for {output_video_file_name}")
-            return False
         if duration and max_size_mb:
             # binkc data rate: 1000 and up is bytes per second, below is a % of the input
             rate_switch = '/D' + str(max(1000, int(max_size_mb * 1024 * 1024 / duration)))
@@ -375,31 +384,37 @@ def create_video_bink(file, list_in_dir, output_video_file_name, compression_per
         if _bink_switch_set in switch_sets:
             switch_sets.remove(_bink_switch_set)
             switch_sets.insert(0, _bink_switch_set)
-        details = ''
-        for switch_set in switch_sets:
-            switches = [switch.replace('{rate}', rate_switch) for switch in switch_set]
-            bink_args = [_rad_path, 'binkc', temp_in, temp_out, *switches]
-            logger.info(f"Converting video {file} to {output_video_file_name} with args: {bink_args}")
-            try:
-                result = subprocess.run(bink_args, capture_output=True, text=True, timeout=1800)
-            except subprocess.TimeoutExpired:
-                logger.error(f"binkc timed out creating {output_video_file_name}")
-                return False
-            size = os.path.getsize(temp_out) if os.path.exists(temp_out) else 0
-            if size >= MIN_VALID_BK2_BYTES:
-                shutil.copy2(temp_out, os.fspath(list_in_dir / output_video_file_name))
-                if _bink_switch_set != switch_set:
-                    logger.info(f"binkc accepted the switches: {' '.join(switches)}")
-                _bink_switch_set = switch_set
-                return True
-            details = ' | '.join(line.strip() for line in ((result.stdout or '') + (result.stderr or '')).splitlines()
-                                 if line.strip())[-500:]
-            logger.warning(f"binkc made no video with {' '.join(switches)} "
-                           f"(exit {result.returncode}, {size} bytes)" + (f": {details}" if details else ""))
+        for kind in ('mjpeg', 'mp4', 'x264'):
+            temp_in = _bink_input(kind, file, temp_dir)
+            if not temp_in:
+                logger.warning(f"could not prepare the {kind} binkc input for {output_video_file_name}")
+                continue
+            for switch_set in switch_sets:
+                switches = [switch.replace('{rate}', rate_switch) for switch in switch_set]
+                bink_args = [_rad_path, 'binkc', temp_in, temp_out, *switches]
+                logger.info(f"Converting video {file} to {output_video_file_name} with args: {bink_args}")
+                try:
+                    result = subprocess.run(bink_args, capture_output=True, text=True, timeout=1800)
+                except subprocess.TimeoutExpired:
+                    logger.error(f"binkc timed out creating {output_video_file_name}")
+                    return False
+                size = os.path.getsize(temp_out) if os.path.exists(temp_out) else 0
+                if size >= MIN_VALID_BK2_BYTES:
+                    shutil.copy2(temp_out, os.fspath(list_in_dir / output_video_file_name))
+                    if _bink_switch_set != switch_set:
+                        logger.info(f"binkc accepted the switches: {' '.join(switches)}")
+                    _bink_switch_set = switch_set
+                    return True
+                details = ' | '.join(line.strip() for line in ((result.stdout or '') + (result.stderr or '')).splitlines()
+                                     if line.strip())[-500:]
+                logger.warning(f"binkc made no video from the {kind} input with {' '.join(switches)} "
+                               f"(exit {result.returncode}, {size} bytes)" + (f": {details}" if details else ""))
+                if os.path.exists(temp_out):
+                    os.remove(temp_out)
+                if result.returncode != 8005:
+                    break  # only a rejected command line is worth another switch set
             if os.path.exists(temp_out):
                 os.remove(temp_out)
-            if result.returncode != 8005:
-                break  # only a rejected command line is worth another switch set
     logger.error(f"binkc did not create {output_video_file_name}")
     return False
 
