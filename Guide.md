@@ -64,4 +64,6 @@ My Songs/
  The UltraStar txt files sometimes contain medley tags which point to a single chorus section. If the tags are present, they will be used to find all the choruses.
  If the tags are missing, the chorus data will be scraped from genius.com, and failing this, a manual chorus lookup method will be used.
  The medley tags offer the simplest way of finding the chorus sections, but they are sometimes incorrect. Check this box if you want to use the other methods instead.</li>
+<li><i>Keep the songs already in the output folder (add new songs only)</i> - With this box checked the output folder is not cleared: the songs already converted there are skipped and only the new ones are converted and added, so adding a few songs to a big library only takes the time of those songs.
+ To convert a song again, remove it from the output folder (or run without this option).</li>
 </ul>
