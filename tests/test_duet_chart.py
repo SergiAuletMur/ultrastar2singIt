@@ -356,6 +356,26 @@ class ModernChartTest(unittest.TestCase):
         self.assertTrue(len(iv['notes_full']))
         self.assertTrue(len(iv['notes2_full']))
 
+    def test_p3_lines_are_sung_by_both(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            txt = os.path.join(tmp, 'test.txt')
+            with open(txt, 'w') as f:
+                f.write('\n'.join(['#TITLE:T', '#ARTIST:A', '#BPM:120', '#GAP:0',
+                                   '#MEDLEYSTARTBEAT:0', '#MEDLEYENDBEAT:4',
+                                   'P1', ': 0 2 1 hello', 'P2', ': 2 2 1 world', 'P3', ': 4 2 1 both', 'E']) + '\n')
+            sing_it = U.main(txt, 60.0, 0, s='t', directory=tmp, output_type=U.JSON, ignore_medley=False)
+            self.assertTrue(sing_it["is_duet"])
+            self.assertTrue(U.write_feat_vxla_file(sing_it, 't_feat.vxla', tmp, auto_duet_for_solo=True))
+            _, _, iv = layers_of(os.path.join(tmp, 't_feat.vxla'))
+        p1 = [v for _, _, v in iv['notes_full']]
+        p2 = [v for _, _, v in iv['notes2_full']]
+        self.assertEqual(len(p1), 2)
+        self.assertEqual(len(p2), 2)
+        self.assertIn('hello', p1[0])
+        self.assertIn('world', p2[0])
+        self.assertIn('both', p1[-1])
+        self.assertIn('both', p2[-1])
+
     def test_feat_no_notes_returns_false(self):
         empty = {"text": [], "notes": [], "pages": [], "structure": [], "is_duet": False}
         with tempfile.TemporaryDirectory() as tmp:
