@@ -230,7 +230,6 @@ class JsonConversionTest(unittest.TestCase):
             mock.patch.object(ConvertFiles, 'get_duration', lambda path: 200.0),
             mock.patch.object(ConvertFiles.PitchAnalyzer, 'get_pitch_correction_suggestion_fast', lambda *a, **k: 0),
             mock.patch.object(ConvertFiles.PitchAnalyzer, 'get_pitch_correction_suggestion_slow', lambda *a, **k: 0),
-            mock.patch.object(ConvertFiles, 'is_video_still_image', lambda file: False),
             mock.patch.object(ConvertFiles, 'create_video_bink', self.bink),
         ]
         for patch in patches:
@@ -238,7 +237,7 @@ class JsonConversionTest(unittest.TestCase):
             self.addCleanup(patch.stop)
 
     @staticmethod
-    def bink(file, list_in_dir, output_video_file_name, compression_percentage, quality):
+    def bink(file, list_in_dir, output_video_file_name, compression_percentage):
         write_bytes(os.path.join(os.fspath(list_in_dir), output_video_file_name), b'bk2')
 
     def run_conversion(self):
@@ -349,6 +348,18 @@ class RobustnessTest(unittest.TestCase):
         ConvertFiles._append_line(path, 'TAsong')
         with open(path) as f:
             self.assertEqual(f.read().splitlines(), ['OldSong', 'TAsong'])
+
+    def test_bink_command_matches_the_deluxe_syntax(self):
+        calls = []
+        with mock.patch.object(ConvertFiles, '_rad_path', 'radvideo64.exe'), \
+             mock.patch.object(ConvertFiles.subprocess, 'run', lambda args, **kw: calls.append(args)):
+            ConvertFiles.create_video_bink('in.mp4', Path(self.tmp.name), 'X.bk2', None)
+            ConvertFiles.create_video_bink('in.mp4', Path(self.tmp.name), 'X.bk2', 37)
+        self.assertEqual(calls[0][2:], ['in.mp4', os.path.join(self.tmp.name, 'X.bk2'), '/V200', '/(1280',
+                                        '/)720', '/L-1', '/D100', '/#'])
+        self.assertIn('/D37', calls[1])
+        for args in calls:
+            self.assertFalse(any(a.startswith('/Q') for a in args))
 
     def test_json_genre_maps_rap_to_hiphop(self):
         self.assertEqual(ConvertFiles.match_genre({'GENRE': 'Hip-Hop'}), 'Rap')
