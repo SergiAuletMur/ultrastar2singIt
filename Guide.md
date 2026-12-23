@@ -27,9 +27,9 @@ My Songs/
     └── Scatman John - Scatman (Ski-Ba-Bop-Ba-Dop-Bop).txt
 ```
 </li>
-<li>Run the 'Let's Sing UltraStar Converter' and fill in your game and dlc versions.<br>If your game/DLC versions aren't listed, choose 'other' and manually fill out the fields.
- If your base game is 2024 or newer, you will need to fill the 'DLC JSON Name' field as well. This name can be found in the name.txt file located in [DLC TITLEID]/romfs/name.txt,
- use DBI to browse the installed game folders.</li>
+<li>Run the 'Let's Sing UltraStar Converter' and fill in your game and dlc versions.<br>If your game/DLC versions aren't listed, choose 'other' and manually fill out the fields. By default the converter is set to Let's Sing 2025 with the International Hits DLC (songs_int).
+ If your base game is 2024 or newer, the 'DLC JSON Name' field is used as well and is filled in automatically when you pick a known DLC (for 'other' you have to type it). This name can be found in the name.txt file located in [DLC TITLEID]/romfs/name.txt,
+ use DBI to browse the installed game folders. For Let's Sing 2022 and 2023 this field is not used and stays empty.</li>
 <li>If FFmpeg or RAD Video Tools fields are empty, point them to the executables for FFmpeg and RAD Video Tools, respectively</li>
 <li>Point the Input folder to your "My Songs" folder.</li>
 <li>Check the preview on the right to make sure your Input folder is loaded correctly. Green ticks will be displayed for each existing UltraStar file type (or a red X if it is missing).
@@ -42,6 +42,12 @@ My Songs/
 <li>When the conversion is done, copy the contents of the output folder to your SD card sd:/atmosphere/contents.</li>
 <li>Launch the game and Sing!</li>
 </ol>
+
+### Duets
+<p>Every converted song also gets its duet chart so duet mode works: for Let's Sing 2022/2023 the chart <code>&lt;song&gt;_duet.vxla</code> plus its cover <code>&lt;song&gt;_duet.png</code> (the game loads them as soon as duet mode is selected and crashes when they are missing), and for Let's Sing 2024 and newer the chart <code>&lt;song&gt;_feat.vxla</code> placed in <code>romfs/Songs/vxla_feat</code> (the first singer as voice 1, the lines the first singer does not sing as voice 2 in <code>notes2_full</code>, and the chorus marked <code>feat</code> in <code>segments</code>, where both players sing the voice-1 notes, like the retail charts). When the UltraStar txt splits the notes between two singers with <code>P1</code>/<code>P2</code> lines (and, if the song came with two txt files, the one with <code>[MULTI]</code> in its name), each player sings their own part (<code>P3</code> lines are sung by both); otherwise the converter splits the song the way the retail duet charts do: the lines that fall inside a detected chorus (medley tags, Genius or automatic detection) are sung by both players and the rest is traded in blocks of one to four lines that alternate between the players: a block ends at a pause between lines or after four lines, so a player gets a whole stanza or a single phrase like in the retail charts.</p>
+
+### Song limit
+<p>Let's Sing 2022/2023 stores a numeric UID per song in <code>SongsDLC.tsv</code> and crashes as soon as a song with a UID above 255 is installed, so those versions can't hold more than about 250 songs. Let's Sing 2024/2025 list the songs by id in <code>songs_XX.json</code> instead and have no such limit, so pick a 2024+ DLC (for example the free 2025 song pack) when you want to add hundreds of songs.</p>
 
 ### Tweaks
 <ul>
@@ -58,4 +64,6 @@ My Songs/
  The UltraStar txt files sometimes contain medley tags which point to a single chorus section. If the tags are present, they will be used to find all the choruses.
  If the tags are missing, the chorus data will be scraped from genius.com, and failing this, a manual chorus lookup method will be used.
  The medley tags offer the simplest way of finding the chorus sections, but they are sometimes incorrect. Check this box if you want to use the other methods instead.</li>
+<li><i>Keep the songs already in the output folder (add new songs only)</i> - With this box checked the output folder is not cleared: the songs already converted there are skipped and only the new ones are converted and added, so adding a few songs to a big library only takes the time of those songs.
+ To convert a song again, remove it from the output folder (or run without this option).</li>
 </ul>

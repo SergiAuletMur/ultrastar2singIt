@@ -17,6 +17,8 @@ from bs4 import BeautifulSoup
 XML = 'xml'
 JSON = 'json'
 
+DUET_MARKER = re.compile(r'^P\s?[123]$')
+
 logger = logging.getLogger(__name__)
 
 GENIUS_HEADERS = {
@@ -35,9 +37,11 @@ replacements = {
 def log_debug(msg):
     logger.debug(msg)
 
-def normalize_text(text):
+def normalize_text(text, keep_accents=False):
     for old, new in replacements.items():
         text = text.replace(old, new)
+    if keep_accents:
+        return text
     return ''.join(c for c in unicodedata.normalize('NFD', text)
                    if unicodedata.category(c) != 'Mn')
 
@@ -52,28 +56,48 @@ def normalize_for_url(text):
     return text
 
 def detect_encoding(filename):
+    # a 4 KB sample missed accents appearing later in the file: decode them with the wrong table
     with open(filename, 'rb') as f:
-        rawdata = f.read(4096)
+        rawdata = f.read()
+    try:
+        rawdata.decode('utf-8-sig')
+        return 'utf-8-sig'
+    except UnicodeDecodeError:
+        pass
     result = chardet.detect(rawdata)
     return result['encoding'] or 'utf-8'
 
 def parse_file(filename):
     data = {
         "notes": [], # represents rows in the txt file
+        "is_duet": False,
         "lyrics_map_list": [] # a list of maps, each map contains a full word lyric and a start beat
                               # (lyrics spread over multiple beats are grouped by the starting beat)
     }
     encoding = detect_encoding(filename)
+    current_player = 0
     with io.open(filename, "r", encoding=encoding, errors='ignore') as f:
         for line in f:
             line = line.replace('\n', '')
             if line.startswith("#"):
                 p = line.split(":", 1)
                 if len(p) == 2:
-                    data[p[0][1:]] = p[1]
-            else:
-                note_arr = line.split(" ", 4)
-                data["notes"].append(note_arr)
+                    # tags are case-insensitive: some txt files write #bpm: instead of #BPM:
+                    data[p[0][1:].strip().upper()] = p[1].strip()
+                continue
+            marker = line.strip().upper()
+            if DUET_MARKER.match(marker):
+                # UltraStar duets: a P1/P2/P3 line sends every following note to that player (P3: both)
+                current_player = int(marker[-1])
+                data["is_duet"] = True
+                continue
+            note_arr = line.split(" ", 4)
+            if note_arr[0] in (":", "*", "F", "R", "G") and len(note_arr) < 4:
+                continue  # corrupt note line without a pitch
+            if len(note_arr) < 5:
+                note_arr += [""] * (5 - len(note_arr))  # ': beat length pitch' lines have no lyric
+            note_arr.append(current_player)
+            data["notes"].append(note_arr)
     return data
 
 def find_refrains(sing_it):
@@ -147,8 +171,9 @@ def merge_intervals(intervals):
     merged.append(current_interval)
     return merged
 
-def map_data(us_data, song_duration, pitch_corr, input_file_name, ignore_medley=False):
-    sing_it = {"text": [], "notes": [], "pages": [], "structure": []}
+def map_data(us_data, song_duration, pitch_corr, input_file_name, ignore_medley=False, keep_accents=False):
+    sing_it = {"text": [], "notes": [], "pages": [], "structure": [],
+               "is_duet": bool(us_data.get("is_duet")), "language": _vxla_language(us_data)}
     bpm = float(us_data["BPM"].replace(',', '.'))
     if "GAP" in us_data:
         gap = float(us_data["GAP"].replace(',', '.')) / 1000
@@ -162,6 +187,7 @@ def map_data(us_data, song_duration, pitch_corr, input_file_name, ignore_medley=
         video_gap = float(us_data["VIDEOGAP"].replace(',', '.'))
 
     last_page = 0.0
+    last_note_end = 0.0
     end = 1
     previous_line = []
     
@@ -169,7 +195,8 @@ def map_data(us_data, song_duration, pitch_corr, input_file_name, ignore_medley=
         if note[0] in [':', '*', 'F', 'R', 'G']:
             start = float(note[1]) * 60 / bpm / 4 + gap + video_gap
             end = start + float(note[2]) * 60 / bpm / 4
-            lyric_text = normalize_text(note[4])
+            last_note_end = end
+            lyric_text = normalize_text(note[4], keep_accents=keep_accents) if len(note) > 4 else ""
             
             if lyric_text.strip() != "~": # if the lyric is just a tilde, don't add it to on-screen lyrics
                 final_lyric = lyric_text.replace('~', '') # tildes in the middle of bottom lyrics are ugly
@@ -206,6 +233,9 @@ def map_data(us_data, song_duration, pitch_corr, input_file_name, ignore_medley=
                 if " " in lyric_text and us_data['lyrics_map_list']:
                     if not us_data['lyrics_map_list'][-1]['lyrics'].endswith(" "):
                         us_data['lyrics_map_list'][-1]['lyrics'] += " "
+                # the space of a held note (~ ) ends the word in the shown lyrics too
+                if " " in lyric_text and sing_it["text"] and not sing_it["text"][-1]["value"].endswith(" "):
+                    sing_it["text"][-1]["value"] += " "
                 previous_line = note
 
             pitch = int(note[3])
@@ -215,13 +245,22 @@ def map_data(us_data, song_duration, pitch_corr, input_file_name, ignore_medley=
             elif note_type == "*": full_note = f"#p{pitch + pitch_corr}#.{final_lyric}#g5"
             else: full_note = f"#p{pitch + pitch_corr}#.{final_lyric}"
             
-            sing_it["notes"].append({"t1": start, "t2": end, "value": full_note})
+            player = 0
+            if len(note) > 5:
+                try:
+                    player = int(note[5])
+                except (TypeError, ValueError):
+                    player = 0
+            sing_it["notes"].append({"t1": start, "t2": end, "value": full_note, "player": player})
 
         elif note[0] == "-":
             start = last_page
             end = float(note[1]) * 60 / bpm / 4 + gap + video_gap
-            last_page = end
-            sing_it["pages"].append({"t1": start, "t2": end, "value": ""})
+            # a repeated or backwards break line would make a page with no time (t2 <= t1),
+            # the kind of page that freezes the game's lyrics and note bars
+            if round(end, 3) > round(last_page, 3):
+                sing_it["pages"].append({"t1": start, "t2": end, "value": ""})
+                last_page = end
             
             # add a space to the end of the previous lyric (ultrastar lyrics omit a space along page breaks)
             if us_data['lyrics_map_list'] and not us_data['lyrics_map_list'][-1]['lyrics'].endswith(" "):
@@ -230,10 +269,16 @@ def map_data(us_data, song_duration, pitch_corr, input_file_name, ignore_medley=
             previous_line = note
 
         elif note[0] == "E":
-            if end > last_page:
-                start = last_page
-                sing_it["pages"].append({"t1": start, "t2": end, "value": ""})
-                sing_it["pages"].append({"t1": end, "t2": song_duration, "value": ""})
+            # pages are closed after the loop, with or without this line
+            pass
+
+    # close the chart after the last note: the last notes need a page and the last page
+    # runs to the end of the audio, also when the txt has no E line
+    if round(last_note_end, 3) > round(last_page, 3):
+        sing_it["pages"].append({"t1": last_page, "t2": last_note_end, "value": ""})
+        last_page = last_note_end
+    if round(song_duration, 3) > round(last_page, 3):
+        sing_it["pages"].append({"t1": last_page, "t2": song_duration, "value": ""})
 
     log_debug("--- Analyzing Structure ---")
     choruses = []
@@ -569,44 +614,379 @@ def write_metadata_file(us_data, songname):
     with open("titleid/romfs/" + songname + "_meta.xml", "wb") as f:
         f.write(xmlbin)
 
-def write_vxla_file(sing_it, filename, directory, song_duration, output_type):
-    root = ET.Element("AnnotationFile", version="3.0")
-    if output_type == JSON:
-        doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="segments")
-        if "structure" in sing_it and sing_it["structure"]:
-            write_intervals(sing_it["structure"], doc)
-    elif output_type == XML:
-        doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="structure")
 
-        ET.SubElement(doc, "Interval", t1="2.000", t2="3.000", value="couplet1")
-        ET.SubElement(doc, "Interval", t1="3.000", t2="{0:.3f}".format(song_duration), value="refrain")
+VXLA_LEGACY_VERSION = '2.0'
+VXLA_MODERN_VERSION = '3.0'
+GOLDEN_NOTE_VALUE = '5'
 
-    if output_type == XML:
-        doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="challenge")
-        ET.SubElement(doc, "Interval", t1="0.000", t2="0.000", value="challenge")
-    
+# Duet auto-split: one singer keeps going until a pause longer than
+# DUET_PHRASE_GAP_FACTOR times the song's short line gaps (at least
+# DUET_MIN_PHRASE_GAP seconds) or until DUET_MAX_BLOCK_LINES lines, the way
+# the retail duet chart trades blocks of one to four lines.
+DUET_MAX_BLOCK_LINES = 4
+DUET_MIN_PHRASE_GAP = 1.0
+DUET_PHRASE_GAP_FACTOR = 1.5
+
+
+def _split_golden_notes(notes):
+    """Let's Sing 2022/2023 read golden notes from their own layer, not from a #g5 suffix."""
+    plain, golden = [], []
+    for note in notes:
+        if note["value"].endswith("#g5"):
+            bare = note["value"][:-len("#g5")]
+            plain.append({"t1": note["t1"], "t2": note["t2"], "value": bare,
+                          "player": note.get("player", 0)})
+            golden.append({"t1": note["t1"], "t2": note["t2"], "value": bare,
+                           "player": note.get("player", 0)})
+        else:
+            plain.append(note)
+    return plain, golden
+
+
+def _legacy_note_pitch(value):
+    match = re.match(r"#p(\d+)#", value)
+    return match.group(1) if match else "1"
+
+
+def _note_lyric(value):
+    parts = value.split(".", 1)
+    lyric = parts[1] if len(parts) == 2 else ""
+    return lyric[:-len("#g5")] if lyric.endswith("#g5") else lyric
+
+
+def _write_legacy_vxla_file(sing_it, song_duration):
+    # Layout taken from a real Let's Sing 2022 chart: vxla 2.0, every layer carries
+    # units/description, structure covers the whole song, one challenge section, no
+    # shortversion and golden notes with value "5".
+    root = ET.Element("AnnotationFile", version=VXLA_LEGACY_VERSION)
+    notes, golden_notes = _split_golden_notes(sing_it["notes"])
+
+    def layer(name, datatype="STRING"):
+        return ET.SubElement(root, "IntervalLayer", datatype=datatype, name=name,
+                             units="", description="")
+
+    doc = layer("structure")
+    ET.SubElement(doc, "Interval", t1="2.000", t2="3.000", value="couplet1")
+    ET.SubElement(doc, "Interval", t1="3.000", t2="{0:.3f}".format(song_duration), value="refrain")
+
+    doc = layer("challenge")
+    challenge_start = notes[0]["t1"] if notes else 0.0
+    challenge_end = max(n["t2"] for n in notes) if notes else song_duration
+    ET.SubElement(doc, "Interval", t1="{0:.3f}".format(challenge_start),
+                  t2="{0:.3f}".format(challenge_end), value="")
+
+    doc = layer("pages")
+    write_intervals(sing_it["pages"], doc)
+
+    # 2022 pairs notes[i] with lyrics_cut[i]: same count and timings or it crashes on load.
+    legacy_lyrics = [{"t1": n["t1"], "t2": n["t2"], "value": _note_lyric(n["value"])} for n in notes]
+
+    doc = layer("lyrics")
+    write_intervals(legacy_lyrics, doc)
+
+    doc = layer("lyrics_cut")
+    write_intervals(legacy_lyrics, doc)
+
+    doc = layer("notes", "UINT8")
+    write_intervals([{"t1": n["t1"], "t2": n["t2"], "value": _legacy_note_pitch(n["value"])} for n in notes], doc)
+
+    doc = layer("notes_golden", "UINT8")
+    write_intervals([{"t1": n["t1"], "t2": n["t2"], "value": GOLDEN_NOTE_VALUE} for n in golden_notes], doc)
+    return root
+
+
+VXLA_LANGUAGE_ALIASES = {'english': 'english', 'spanish': 'spanish', 'español': 'spanish', 'espanol': 'spanish',
+                         'french': 'french', 'français': 'french', 'francais': 'french',
+                         'german': 'german', 'deutsch': 'german', 'korean': 'korean'}
+
+
+def _vxla_language(us_data):
+    """language layer of the 2024+ charts: the txt LANGUAGE tag, english when missing."""
+    raw = str(us_data.get('LANGUAGE', '') or '').strip().lower()
+    for alias, language in VXLA_LANGUAGE_ALIASES.items():
+        if alias in raw:
+            return language
+    return 'english'
+
+
+def _modern_segments(sing_it):
+    """segments layer of the 2024+ charts: the whole song as feat/'' parts cut at page starts.
+
+    The official charts sing the 'feat' (chorus) parts together and trade the others: a page
+    belongs to a chorus when its middle falls inside sing_it['structure'].
+    """
+    chorus = sing_it.get("structure") or []
+    segments = []
+    for page in sing_it["pages"]:
+        middle = page["t1"] + (page["t2"] - page["t1"]) / 2
+        value = "feat" if any(s["t1"] <= middle <= s["t2"] for s in chorus) else ""
+        if segments and segments[-1]["value"] == value:
+            segments[-1]["t2"] = page["t2"]
+        else:
+            segments.append({"t1": page["t1"], "t2": page["t2"], "value": value})
+    return segments
+
+
+def _modern_note_value(value):
+    """notes_full syllable without the UltraStar word spacing, golden suffix kept."""
+    match = re.match(r"#p(\d+)#\.(.*?)(#g5)?$", value)
+    if not match:
+        return value
+    pitch, lyric, golden = match.groups()
+    return "#p{0}#.{1}{2}".format(pitch, lyric.strip(), golden or "")
+
+
+def _chart_text(sing_it, notes):
+    """lyrics (text) entries of some notes: holds ('~') are not part of the chart text."""
+    spans = {(n["t1"], n["t2"]) for n in notes}
+    return [t for t in sing_it["text"] if (t["t1"], t["t2"]) in spans]
+
+
+def _write_modern_vxla_file(sing_it, song_duration):
+    # 2024+ layout of the retail charts: segments, pages, lyrics (text) and notes_full
+    root = ET.Element("AnnotationFile", version=VXLA_MODERN_VERSION)
+
+    doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="segments")
+    write_intervals(_modern_segments(sing_it), doc)
+
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="pages")
     write_intervals(sing_it["pages"], doc)
+
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="lyrics")
     write_intervals(sing_it["text"], doc)
-    doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="notes_full")
-    write_intervals(sing_it["notes"], doc)
-    
-    if output_type == JSON:
-        doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="language")
-        ET.SubElement(doc, "Interval", t1="0.000", t2="{0:.3f}".format(song_duration), value="english")
 
-    xmlstr = minidom.parseString(ET.tostring(root)).toprettyxml(encoding="Windows-1252", indent="\t")
-    xmlstr = xmlstr.decode("Windows-1252")
+    doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="notes_full")
+    write_intervals([{"t1": n["t1"], "t2": n["t2"], "value": _modern_note_value(n["value"])}
+                     for n in sing_it["notes"]], doc)
+
+    doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="language")
+    ET.SubElement(doc, "Interval", t1="0.000", t2="{0:.3f}".format(song_duration),
+                  value=sing_it.get("language") or "english")
+    return root
+
+
+def _save_modern_root(root, filename, directory):
+    # UTF-8 with declaration and tab indentation, same as the 3.0 charts
+    if hasattr(ET, "indent"):
+        ET.indent(root, space="\t", level=0)
+    xmlstr = ET.tostring(root, encoding="UTF-8", xml_declaration=False).decode("utf-8")
+    with open(os.path.join(directory, filename), "w", encoding="utf-8", newline="\r\n") as f:
+        f.write('<?xml version="1.0" encoding="UTF-8"?>\n')
+        f.write(xmlstr)
+
+
+def _save_legacy_root(root, filename, directory):
+    xmlstr = minidom.parseString(ET.tostring(root)).toprettyxml(encoding="ISO-8859-1", indent="\t")
+    xmlstr = xmlstr.decode("ISO-8859-1")
     xmlstr = re.sub(r'(</IntervalLayer>)', r'\1\n', xmlstr)
     xmlstr = re.sub(r'(value="[^"]*")\/>', r'\1 />', xmlstr)
+    # same header comments and CRLF line endings as the retail charts
+    head, sep, body = xmlstr.partition("?>")
+    xmlstr = (head + sep
+              + "\n<!-- This is a Voxler annotation file automatically generated -->"
+              + "\n<!-- by the Voxler Annotation Library VAL -->\n" + body)
+    xmlstr = xmlstr.replace("\r\n", "\n").replace("\n", "\r\n")
 
     with open(os.path.join(directory, filename), "wb") as f:
-        f.write(xmlstr.encode("Windows-1252", errors='xmlcharrefreplace'))
+        f.write(xmlstr.encode("ISO-8859-1", errors='xmlcharrefreplace'))
+
+
+def _auto_split_duet(sing_it):
+    """Retail duet charts sing the chorus together and trade the rest in blocks of lines.
+
+    A txt without P1/P2 markers gets the same layout: the notes inside the detected
+    chorus segments (sing_it["structure"]) go to both singers, and the remaining lines
+    are grouped into blocks that alternate between the singers. A block ends at a pause
+    longer than the song's usual gap between lines, or after DUET_MAX_BLOCK_LINES lines,
+    so a singer takes a whole stanza or a single phrase like in the retail charts. Golden
+    notes are only a score bonus, so they are not used here to find the chorus.
+    """
+    pages = sing_it["pages"]
+    chorus = sing_it.get("structure") or []
+
+    lines = []
+    page = 0
+    for note in sing_it["notes"]:
+        while page < len(pages) and note["t1"] >= pages[page]["t2"]:
+            page += 1
+        if not lines or lines[-1]["page"] != page:
+            lines.append({"page": page, "notes": [], "sung": []})
+        middle = note["t1"] + (note["t2"] - note["t1"]) / 2
+        in_chorus = any(section["t1"] <= middle <= section["t2"] for section in chorus)
+        lines[-1]["notes"].append((note, in_chorus))
+        if not in_chorus:
+            lines[-1]["sung"].append(note)
+
+    sung_lines = [line for line in lines if line["sung"]]
+    gaps = [max(0.0, min(n["t1"] for n in nxt["sung"]) - max(n["t2"] for n in prev["sung"]))
+            for prev, nxt in zip(sung_lines, sung_lines[1:])]
+    phrase_gap = DUET_MIN_PHRASE_GAP
+    if len(gaps) >= 4:
+        phrase_gap = max(DUET_MIN_PHRASE_GAP,
+                         DUET_PHRASE_GAP_FACTOR * sorted(gaps)[len(gaps) // 4])
+
+    blocks = []
+    block = []
+    for index, line in enumerate(sung_lines):
+        if block and (len(block) >= DUET_MAX_BLOCK_LINES or gaps[index - 1] >= phrase_gap):
+            blocks.append(block)
+            block = []
+        block.append(line)
+    if block:
+        blocks.append(block)
+
+    singer = 1
+    for block in blocks:
+        for line in block:
+            line["singer"] = singer
+        singer = 1 if singer == 2 else 2
+
+    player_one, player_two = [], []
+    for line in lines:
+        for note, in_chorus in line["notes"]:
+            if in_chorus or line.get("singer") == 1:
+                player_one.append(note)
+            if in_chorus or line.get("singer") == 2:
+                player_two.append(note)
+    return player_one, player_two
+
+
+def _duet_players(sing_it):
+    """P1/P2 notes from the txt markers, or the retail-style auto split when a singer is empty."""
+    player_one = [n for n in sing_it["notes"] if n.get("player", 0) != 2]
+    player_two = [n for n in sing_it["notes"] if n.get("player", 0) in (2, 3)]
+    if not player_one or not player_two:
+        player_one, player_two = _auto_split_duet(sing_it)
+        if not player_two:
+            player_two = player_one
+    return player_one, player_two
+
+
+def write_duet_vxla_file(sing_it, filename, directory, auto_duet_for_solo=False):
+    """Writes the <song>_duet.vxla chart the game loads in duet mode.
+
+    Duets split the notes by their P1/P2 markers. With auto_duet_for_solo, a txt without
+    both singers is split like the retail charts (chorus together, blocks alternating):
+    leaving the chart out makes the game crash as soon as duet mode is selected.
+    """
+    if not sing_it.get("is_duet") and not auto_duet_for_solo:
+        return False
+    if not sing_it["notes"]:
+        return False
+    player_one, player_two = _duet_players(sing_it)
+    if not player_one:
+        return False
+
+    root = ET.Element("AnnotationFile", version=VXLA_LEGACY_VERSION)
+
+    def layer(name, datatype="STRING"):
+        return ET.SubElement(root, "IntervalLayer", datatype=datatype, name=name,
+                             units="", description="")
+
+    doc = layer("challenge")
+    ET.SubElement(doc, "Interval",
+                  t1="{0:.3f}".format(min(n["t1"] for n in sing_it["notes"])),
+                  t2="{0:.3f}".format(max(n["t2"] for n in sing_it["notes"])), value="")
+
+    doc = layer("pages")
+    write_intervals(sing_it["pages"], doc)
+
+    lyrics_one = [{"t1": n["t1"], "t2": n["t2"], "value": _note_lyric(n["value"])} for n in player_one]
+    doc = layer("lyrics")
+    write_intervals(lyrics_one, doc)
+
+    doc = layer("lyrics_cut")
+    write_intervals(lyrics_one, doc)
+
+    doc = layer("notes", "UINT8")
+    write_intervals([{"t1": n["t1"], "t2": n["t2"], "value": _legacy_note_pitch(n["value"])}
+                     for n in player_one], doc)
+
+    doc = layer("pages2")
+    write_intervals(sing_it["pages"], doc)
+
+    lyrics_two = [{"t1": n["t1"], "t2": n["t2"], "value": _note_lyric(n["value"])} for n in player_two]
+    doc = layer("lyrics2")
+    write_intervals(lyrics_two, doc)
+
+    doc = layer("lyrics2_cut")
+    write_intervals(lyrics_two, doc)
+
+    doc = layer("notes2", "UINT8")
+    write_intervals([{"t1": n["t1"], "t2": n["t2"], "value": _legacy_note_pitch(n["value"])}
+                     for n in player_two], doc)
+
+    _save_legacy_root(root, filename, directory)
+    return True
+
+
+def write_feat_vxla_file(sing_it, filename, directory, auto_duet_for_solo=False, song_duration=None):
+    """Writes the <song>_feat.vxla chart the 2024+ games load in duet/feat mode.
+
+    Retail feat charts keep the voices apart: voice 1 is the first singer, voice 2 only has
+    the lines voice 1 does not sing, and the chorus ('feat' segments) is sung by both with
+    the voice-1 notes, so the singers take turns in the verses.
+    """
+    if not sing_it.get("is_duet") and not auto_duet_for_solo:
+        return False
+    if not sing_it["notes"]:
+        return False
+    player_one, player_two = _duet_players(sing_it)
+    if not player_one or not player_two:
+        return False
+    one_ids = {id(n) for n in player_one}
+    voice_two = [n for n in player_two if id(n) not in one_ids]
+    if not voice_two:
+        voice_two = player_two
+
+    root = ET.Element("AnnotationFile", version=VXLA_MODERN_VERSION)
+
+    doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="segments")
+    write_intervals(_modern_segments(sing_it), doc)
+
+    doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="pages")
+    write_intervals(sing_it["pages"], doc)
+
+    doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="lyrics")
+    write_intervals(_chart_text(sing_it, player_one), doc)
+
+    doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="notes_full")
+    write_intervals([{"t1": n["t1"], "t2": n["t2"], "value": _modern_note_value(n["value"])}
+                     for n in player_one], doc)
+
+    doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="pages2")
+    write_intervals(sing_it["pages"], doc)
+
+    doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="lyrics2")
+    write_intervals(_chart_text(sing_it, voice_two), doc)
+
+    doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="notes2_full")
+    write_intervals([{"t1": n["t1"], "t2": n["t2"], "value": _modern_note_value(n["value"])}
+                     for n in voice_two], doc)
+
+    if song_duration is None:
+        spans = [n["t2"] for n in sing_it["notes"]] + [p["t2"] for p in sing_it["pages"]]
+        song_duration = max(spans) if spans else 0.0
+    doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="language")
+    ET.SubElement(doc, "Interval", t1="0.000", t2="{0:.3f}".format(song_duration),
+                  value=sing_it.get("language") or "english")
+
+    _save_modern_root(root, filename, directory)
+    return True
+
+
+def write_vxla_file(sing_it, filename, directory, song_duration, output_type):
+    if output_type == XML:
+        _save_legacy_root(_write_legacy_vxla_file(sing_it, song_duration), filename, directory)
+        return
+
+    _save_modern_root(_write_modern_vxla_file(sing_it, song_duration), filename, directory)
 
 def main(input_file_name, song_duration, pitch_corr=0, s='', directory='', output_type=JSON, ignore_medley=False):
     us_data = parse_file(input_file_name)
     output_file = s if s else re.sub('[^A-Za-z0-9]+', '', us_data.get("TITLE", "Song"))
     
-    sing_it = map_data(us_data, song_duration, pitch_corr, input_file_name=input_file_name, ignore_medley=ignore_medley)
+    sing_it = map_data(us_data, song_duration, pitch_corr, input_file_name=input_file_name, ignore_medley=ignore_medley,
+                       keep_accents=(output_type == JSON))
     write_vxla_file(sing_it, output_file + '.vxla', directory=directory, song_duration=song_duration, output_type=output_type)
+    return sing_it

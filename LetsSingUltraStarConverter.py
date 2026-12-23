@@ -67,6 +67,8 @@ def _run_cli():
     tweaks.add_argument('--no-medley', action='store_true',
                         help='Ignore UltraStar medley tags for chorus detection; '
                              'force Genius.com scraping or automatic detection instead')
+    tweaks.add_argument('--incremental', action='store_true',
+                        help='Keep the songs already in the output folder; only the new songs are converted')
 
     # --- DLC song inclusion ---
     dlc_songs = parser.add_argument_group('DLC song inclusion',
@@ -105,6 +107,8 @@ def _run_cli():
         config.conversion_tweaks.no_medley = True
     if args.still_video:
         config.conversion_tweaks.still_video = True
+    if args.incremental:
+        config.conversion_tweaks.incremental = True
     if args.include_dlc_songs:
         config.conversion_tweaks.dlc_songs.include = True
     if args.name_txt_path:
@@ -113,6 +117,13 @@ def _run_cli():
         config.conversion_tweaks.dlc_songs.songs_json_path = args.songs_json_path
     if args.songs_tsv_path:
         config.conversion_tweaks.dlc_songs.songs_dlc_tsv_path = args.songs_tsv_path
+
+    # ConvertFiles.main() falls back to the default tweaks unless the tweaks group is enabled
+    tweak_flags = (args.pitch_correction, args.max_video_size, args.still_video, args.no_medley,
+                   args.incremental, args.include_dlc_songs, args.name_txt_path, args.songs_json_path,
+                   args.songs_tsv_path)
+    if any(tweak_flags):
+        config.conversion_tweaks.enable = True
 
     ConvertFiles.main(config)
 

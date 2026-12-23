@@ -13,7 +13,7 @@ def _get_connection() -> sqlite3.Connection:
 def init():
     with _get_connection() as conn:
         c = conn.cursor()
-        c.execute("""drop table dlc""")
+        c.execute("""DROP TABLE IF EXISTS dlc""")
         c.execute("""CREATE TABLE IF NOT EXISTS dlc (
                 dlc_id TEXT PRIMARY KEY,
                 dlc_name TEXT,
@@ -100,6 +100,7 @@ def init():
                 ('01001C101ED11003','German Hits','songs_ger','01001C101ED10000','2025'),
                 ('01001C101ED11004','International Hits','songs_int','01001C101ED10000','2025'),
                 ('01001C101ED11005','Spanish Hits','songs_spa','01001C101ED10000','2025'),
+                ('01001C101ED11006','UK Hits','songs_uk','01001C101ED10000','2025'),
                 ('0100EE4020D19001','Australia and New Zealand Hits','songs_aus','0100EE4020D18000','2026'),
                 ('0100EE4020D19002','French Hits','songs_fr','0100EE4020D18000','2026'),
                 ('0100EE4020D19003','International Hits','songs_int','0100EE4020D18000','2026'),

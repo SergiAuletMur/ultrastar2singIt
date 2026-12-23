@@ -1,4 +1,5 @@
 import ctypes
+import hashlib
 import logging
 import os
 import re
@@ -36,6 +37,14 @@ BROWSE = "Browse"
 
 DEFAULT_INPUT_FOLDER_NAME = "My Songs"
 DEFAULT_OUTPUT_FOLDER_NAME = "_Patch"
+
+MODERN_EDITION_MIN = 2024
+
+
+def is_modern_edition(edition: str) -> bool:
+    """Let's Sing 2024+ uses songs_XX.json + bk2; earlier versions use name.txt + SongsDLC.tsv."""
+    return edition.isdigit() and int(edition) >= MODERN_EDITION_MIN
+
 
 logger = logging.getLogger(__name__)
 
@@ -91,13 +100,17 @@ def strip_accents(s):
                    if unicodedata.category(c) != 'Mn')
 
 def construct_name_id_from_directory_name(dir_long_name) -> str:
-    split_dir_name = dir_long_name.split(' - ')
+    split_dir_name = dir_long_name.split(' - ', 1)
     artist_dir_name = strip_accents(split_dir_name[0])
     title_dir_name = strip_accents(split_dir_name[1])
     artist_caps = [word[0].upper() for word in artist_dir_name.split()]
     artist_cap = ''.join(artist_caps)
     title_lower = ''.join(e.lower() for e in title_dir_name if e.isalnum())
-    return artist_cap + title_lower
+    # the game only takes plain ASCII letters and digits as song ids
+    song_id = ''.join(c for c in artist_cap + title_lower if c.isascii() and c.isalnum())
+    if not song_id:
+        song_id = 'Song' + hashlib.md5(dir_long_name.encode('utf-8')).hexdigest()[:8]
+    return song_id
 
 def set_element_enabled(element, is_enabled: bool) -> None:
     if not is_enabled and isinstance(element, QLineEdit):
@@ -227,17 +240,27 @@ class MainWindow(QMainWindow):
 
     def core_id_input_fv(self) -> bool:
         text = self.core_id_input.text().strip()
-        valid = text and re.search(r'[0-F]{16}', text) is not None
+        valid = bool(text) and re.fullmatch(r'[0-9A-Fa-f]{16}', text) is not None
         mark_field_valid(self.core_id_input, valid)
         return valid
 
     def dlc_id_input_fv(self) -> bool:
         text = self.dlc_id_input.text().strip()
-        valid = text and re.search(r'[0-F]{16}', text) is not None
+        valid = bool(text) and re.fullmatch(r'[0-9A-Fa-f]{16}', text) is not None
         mark_field_valid(self.dlc_id_input, valid)
         return valid
 
+    def json_name_allowed(self) -> bool:
+        """songs_XX.json metadata only exists from Let's Sing 2024 onward."""
+        edition = self.core_edition_combo.currentText()
+        return edition == 'other' or is_modern_edition(edition)
+
     def dlc_json_name_input_fv(self) -> bool:
+        json_name_allowed = self.json_name_allowed()
+        if not json_name_allowed and self.dlc_json_name_input.text() != '':
+            self.dlc_json_name_input.setText('')
+        self.dlc_json_name_label.setText('DLC JSON Name:' if json_name_allowed
+                                         else 'DLC JSON Name (not used before 2024):')
         mark_field_valid(self.dlc_json_name_input, True)
         self.game_format = JSON if self.dlc_json_name_input.text() != '' else XML
         self.include_dlc_checkbox_refresh()
@@ -262,20 +285,20 @@ class MainWindow(QMainWindow):
                 self.dlc_name_combo.addItem(dlc.dlc_name, userData = {"dlc_id": dlc.dlc_id, "dlc_json_name": dlc.dlc_json_name})
         self.dlc_name_combo.addItem("other", userData={"dlc_id": None, "dlc_json_name": None})
 
+    def refresh_dlc_field_enablement(self) -> None:
+        manual_ids = self.dlc_name_combo.currentText() == "other"
+        manual_json_name = manual_ids and self.json_name_allowed()
+        set_element_enabled(self.dlc_id_label, manual_ids)
+        set_element_enabled(self.dlc_id_input, manual_ids)
+        set_element_enabled(self.dlc_json_name_label, manual_json_name)
+        set_element_enabled(self.dlc_json_name_input, manual_json_name)
+
     def dlc_name_combo_fv(self, dlc_name: str) -> None:
-        if dlc_name == "other":
-            set_element_enabled(self.dlc_id_label, True)
-            set_element_enabled(self.dlc_id_input, True)
-            set_element_enabled(self.dlc_json_name_label, True)
-            set_element_enabled(self.dlc_json_name_input, True)
-        else:
-            set_element_enabled(self.dlc_id_label, False)
-            set_element_enabled(self.dlc_id_input, False)
-            set_element_enabled(self.dlc_json_name_label, False)
-            set_element_enabled(self.dlc_json_name_input, False)
+        self.refresh_dlc_field_enablement()
         dlc_data = self.dlc_name_combo.currentData()
         self.dlc_id_input.setText(dlc_data["dlc_id"] if dlc_data else "")
-        self.dlc_json_name_input.setText(dlc_data["dlc_json_name"] if dlc_data else "")
+        json_name = (dlc_data["dlc_json_name"] if dlc_data else "") or ""
+        self.dlc_json_name_input.setText(json_name if self.json_name_allowed() else "")
         self.dlc_json_name_input_fv()
 
     def create_left_panel(self) -> QWidget:
@@ -406,6 +429,9 @@ class MainWindow(QMainWindow):
 
         # Ignore medley checkbox
         tweaks_layout.addWidget(self.ignore_medley_checkbox)
+
+        # Keep the songs already in the output folder
+        tweaks_layout.addWidget(self.incremental_checkbox)
 
         tweaks_content = QWidget()
         tweaks_content.setLayout(tweaks_layout)
@@ -547,8 +573,8 @@ class MainWindow(QMainWindow):
             mark_field_valid(self.output_path, False)
             return False
         if os.path.isdir(path):
-            for file_or_folder in os.listdir(path):
-                if os.path.isfile(file_or_folder) or not re.search(r'^[0-9A-F]{16}', file_or_folder):
+            for entry in os.listdir(path):
+                if os.path.isfile(os.path.join(path, entry)) or re.fullmatch(r'[0-9A-F]{16}', entry) is None:
                     #chosen folder contains unknown files or folders, append _Patch subfolder to path and approve
                     self.output_path.setText(os.path.join(path, DEFAULT_OUTPUT_FOLDER_NAME))
                     break
@@ -637,7 +663,7 @@ class MainWindow(QMainWindow):
             self.core_id_input.setText(dlc_entity.core_id)
             self.dlc_name_combo.setCurrentText(dlc_entity.dlc_name)
             self.dlc_id_input.setText(dlc_entity.dlc_id)
-            self.dlc_json_name_input.setText(dlc_entity.dlc_json_name)
+            self.dlc_json_name_input.setText(dlc_entity.dlc_json_name or "")
         else:
             edition_entity = repository.get_edition_by_core_id(str(self.cfg.core.id))
             self.core_edition_combo.setCurrentText(edition_entity)
@@ -670,6 +696,7 @@ class MainWindow(QMainWindow):
         self.max_video_size.setText(str(self.cfg.conversion_tweaks.max_video_size))
         self.max_video_size_fv()
         self.ignore_medley_checkbox.setChecked(self.cfg.conversion_tweaks.no_medley)
+        self.incremental_checkbox.setChecked(self.cfg.conversion_tweaks.incremental)
         self.still_video_checkbox.clicked.connect(self.still_video_checkbox_fv)
         self.still_video_checkbox.setChecked(self.cfg.conversion_tweaks.still_video)
         self.still_video_checkbox_fv()
@@ -769,7 +796,10 @@ class MainWindow(QMainWindow):
                 output_image_name = name_id + '.png'
                 output_audio_name = name_id + '.ogg'
                 output_audio_preview_name = name_id + '_preview.ogg'
+                output_audio_instru_name = name_id + '_instru.ogg'
                 output_txt_name = name_id + '.vxla'
+                output_duet_txt_name = name_id + '_duet.vxla'
+                output_duet_image_name = name_id + '_duet.png'
 
                 has_video = GuiElement.Icon.X.get_icon()
                 has_audio = GuiElement.Icon.X.get_icon()
@@ -779,7 +809,11 @@ class MainWindow(QMainWindow):
                 all_files = os.listdir(directory_path)
                 for file in all_files:
                     file_lower = file.lower()
-                    if directory != Path(file).stem and directory != self.sanitize_name(Path(file).stem):
+                    stem = Path(file).stem
+                    matches_song_name = directory == stem or directory == self.sanitize_name(stem)
+                    # duet charts are often named '<song folder> [MULTI].txt'
+                    matches_duet_name = file_lower.endswith(SupportedFormats.TXT_EXTENSIONS) and stem.startswith(directory)
+                    if not matches_song_name and not matches_duet_name:
                         continue
                     if file_lower.endswith(SupportedFormats.VIDEO_EXTENSIONS):
                         has_video = GuiElement.Icon.CHECK.get_icon()
@@ -809,8 +843,11 @@ class MainWindow(QMainWindow):
                     "directory_path": directory_path,
                     "icons": [has_video, has_audio, has_image, has_txt],
                     "outputs": [output_video_name, output_audio_name, output_audio_preview_name,
+                                output_audio_instru_name,
                                 output_image_name, png_in_game_file_name, png_long_file_name,
-                                png_result_file_name, output_txt_name],
+                                png_result_file_name, output_txt_name,
+                                output_duet_txt_name, output_duet_image_name,
+                                name_id + '_cover.mp4', name_id + '_meta.xml'],
                     "is_cached": cached_video or cached_audio or cached_image or cached_txt,
                 })
 
@@ -1038,14 +1075,10 @@ class MainWindow(QMainWindow):
                 set_element_enabled(self.core_id_label, False)
                 set_element_enabled(self.core_id_input, False)
 
-            if self.dlc_name_combo.currentText() != "other":
-                set_element_enabled(self.dlc_id_label, False)
-                set_element_enabled(self.dlc_id_input, False)
-                set_element_enabled(self.dlc_json_name_label, False)
-                set_element_enabled(self.dlc_json_name_input, False)
+            self.refresh_dlc_field_enablement()
+            self.dlc_json_name_input_fv()
             self.still_video_checkbox_fv()
             self.include_dlc_checkbox_refresh()
-            self.dlc_json_name_input_fv()
         else:
             self.preview_table.setSelectionMode(QAbstractItemView.NoSelection)
             for row in range(self.preview_table.rowCount()):
@@ -1239,6 +1272,7 @@ class MainWindow(QMainWindow):
         self.still_video_checkbox = QCheckBox("Use cover image instead of video (very fast)")
         self.pitch_correction_checkbox = QCheckBox("Analyze song vocals for pitch correction (~10s per song)")
         self.ignore_medley_checkbox = QCheckBox("Ignore the UltraStar medley tags for finding chorus sections")
+        self.incremental_checkbox = QCheckBox("Keep the songs already in the output folder (add new songs only)")
         self.set_tooltips()
 
     def init_labels(self) -> None:
@@ -1259,6 +1293,10 @@ class MainWindow(QMainWindow):
     def set_tooltips(self):
         self.core_id_input.setToolTip("The unique TitleID of the base game (e.g., 0100CC30149B8000 for Let's Sing 2022).")
         self.dlc_id_input.setToolTip("The unique TitleID of the dlc which will be patched (e.g., 0100CC30149B9011 for Let's Sing 2022).")
+        self.core_edition_combo.setToolTip(
+            "Game version to patch."
+            "\n\n2018-2023 use XML metadata (name.txt + SongsDLC.tsv) and .mp4 videos."
+            "\n2024 and newer use JSON metadata (songs_XX.json) and .bk2 videos.")
         self.dlc_json_name_input.setToolTip(
             "The name of the DLC metadata file in JSON format, used for Let's Sing 2024 and onward (e.g., songs_fr for the French Hits DLC for Let's Sign 2025)."
             "\n\nThis name can be found in the name.txt file located in [DLC TITLEID]/romfs/name.txt")
@@ -1291,6 +1329,9 @@ class MainWindow(QMainWindow):
         self.ignore_medley_checkbox.setToolTip(
             "UltraStar medley tags in the lyrics txt file, if they exist, are sometimes incorrect and can lead to a non-chorus sections being marked as choruses."
             "\n\nCheck this box if you wish to ignore the tags and fully rely on the backup chorus lookup methods instead.")
+        self.incremental_checkbox.setToolTip(
+            "The output folder is kept between runs: the songs already converted there are skipped and only the new ones are added."
+            "\n\nTo convert a song again, remove it from the output folder or run without this option.")
         self.help_button.setToolTip("Show what this program does and instructions on how to use it.")
         self.refresh_button.setToolTip("Refresh the input song folders preview.")
         self.clear_cache_button.setToolTip("Delete the previously converted files from the selected input song's folder, base files won't be deleted.")
@@ -1338,10 +1379,11 @@ class MainWindow(QMainWindow):
             "pitch_correction": "slow" if self.pitch_correction_checkbox.isChecked() else "fast",
             "max_video_size": int(self.max_video_size.text()) if self.max_video_size.text().strip().isdigit() else None,
             "no_medley": self.ignore_medley_checkbox.isChecked(),
+            "incremental": self.incremental_checkbox.isChecked(),
             "still_video": self.still_video_checkbox.isChecked(),
         }
 
-        user_path = Path('.') / 'config.yml'
+        user_path = app_dir() / 'config.yml'  # load_config() reads it from the app folder
         with open(user_path, 'w', encoding='utf-8') as f:
             yaml.dump(config_dict, f, default_flow_style=False, allow_unicode=True)
         self.cfg = load_config()
