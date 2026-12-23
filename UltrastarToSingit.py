@@ -923,16 +923,21 @@ def write_duet_vxla_file(sing_it, filename, directory, auto_duet_for_solo=False)
 def write_feat_vxla_file(sing_it, filename, directory, auto_duet_for_solo=False, song_duration=None):
     """Writes the <song>_feat.vxla chart the 2024+ games load in duet/feat mode.
 
-    The retail feat chart is the normal one (full song as voice 1, same segments with the
-    chorus marked 'feat') plus the second singer as voice 2: notes2_full, lyrics2 and pages2.
+    Retail feat charts keep the voices apart: voice 1 is the first singer, voice 2 only has
+    the lines voice 1 does not sing, and the chorus ('feat' segments) is sung by both with
+    the voice-1 notes, so the singers take turns in the verses.
     """
     if not sing_it.get("is_duet") and not auto_duet_for_solo:
         return False
     if not sing_it["notes"]:
         return False
-    _, player_two = _duet_players(sing_it)
-    if not player_two:
+    player_one, player_two = _duet_players(sing_it)
+    if not player_one or not player_two:
         return False
+    one_ids = {id(n) for n in player_one}
+    voice_two = [n for n in player_two if id(n) not in one_ids]
+    if not voice_two:
+        voice_two = player_two
 
     root = ET.Element("AnnotationFile", version=VXLA_MODERN_VERSION)
 
@@ -943,21 +948,21 @@ def write_feat_vxla_file(sing_it, filename, directory, auto_duet_for_solo=False,
     write_intervals(sing_it["pages"], doc)
 
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="lyrics")
-    write_intervals(sing_it["text"], doc)
+    write_intervals(_chart_text(sing_it, player_one), doc)
 
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="notes_full")
     write_intervals([{"t1": n["t1"], "t2": n["t2"], "value": _modern_note_value(n["value"])}
-                     for n in sing_it["notes"]], doc)
+                     for n in player_one], doc)
 
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="pages2")
     write_intervals(sing_it["pages"], doc)
 
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="lyrics2")
-    write_intervals(_chart_text(sing_it, player_two), doc)
+    write_intervals(_chart_text(sing_it, voice_two), doc)
 
     doc = ET.SubElement(root, "IntervalLayer", datatype="STRING", name="notes2_full")
     write_intervals([{"t1": n["t1"], "t2": n["t2"], "value": _modern_note_value(n["value"])}
-                     for n in player_two], doc)
+                     for n in voice_two], doc)
 
     if song_duration is None:
         spans = [n["t2"] for n in sing_it["notes"]] + [p["t2"] for p in sing_it["pages"]]
