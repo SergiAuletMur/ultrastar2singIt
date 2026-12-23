@@ -473,6 +473,56 @@ class EndToEndTest(unittest.TestCase):
             self.assertLess(page["t1"], page["t2"])
         self.assertEqual(pages[-1]["t2"], 30.0)
 
+    def test_txt_without_end_line_still_gets_a_page_for_the_last_notes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            txt_path = os.path.join(tmp, 'test.txt')
+            with open(txt_path, 'w') as f:
+                f.write('\n'.join(['#TITLE:T', '#ARTIST:A', '#BPM:120', '#GAP:0',
+                                   '#MEDLEYSTARTBEAT:0', '#MEDLEYENDBEAT:4',
+                                   ': 0 2 1 hello', ': 2 2 1 world', '- 4',
+                                   ': 4 2 1 again', ': 6 2 1 end']) + '\n')
+            sing_it = U.main(txt_path, song_duration=30.0, pitch_corr=0, s='t',
+                             directory=tmp, output_type=U.JSON, ignore_medley=False)
+        pages = sing_it['pages']
+        self.assertTrue(pages)
+        self.assertEqual(pages[-1]['t2'], 30.0)
+        for note in sing_it['notes']:
+            self.assertTrue(any(p['t1'] <= note['t1'] and note['t2'] <= p['t2'] for p in pages))
+
+    def test_page_break_after_the_end_line_does_not_nest_pages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            txt_path = os.path.join(tmp, 'test.txt')
+            with open(txt_path, 'w') as f:
+                f.write('\n'.join(['#TITLE:T', '#ARTIST:A', '#BPM:120', '#GAP:0',
+                                   '#MEDLEYSTARTBEAT:0', '#MEDLEYENDBEAT:4',
+                                   ': 0 2 1 hello', ': 2 2 1 world', 'E', '- 8',
+                                   ': 8 2 1 again']) + '\n')
+            sing_it = U.main(txt_path, song_duration=30.0, pitch_corr=0, s='t',
+                             directory=tmp, output_type=U.JSON, ignore_medley=False)
+        pages = sing_it['pages']
+        for page in pages:
+            self.assertLess(page['t1'], page['t2'])
+        for first, second in zip(pages, pages[1:]):
+            self.assertEqual(first['t2'], second['t1'])
+        for note in sing_it['notes']:
+            self.assertTrue(any(p['t1'] <= note['t1'] and note['t2'] <= p['t2'] for p in pages))
+
+    def test_txt_without_break_lines_has_pages_covering_the_song(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            txt_path = os.path.join(tmp, 'test.txt')
+            with open(txt_path, 'w') as f:
+                f.write('\n'.join(['#TITLE:T', '#ARTIST:A', '#BPM:120', '#GAP:0',
+                                   '#MEDLEYSTARTBEAT:0', '#MEDLEYENDBEAT:4',
+                                   ': 0 2 1 hello', ': 2 2 1 world', ': 4 2 1 again']) + '\n')
+            sing_it = U.main(txt_path, song_duration=30.0, pitch_corr=0, s='t',
+                             directory=tmp, output_type=U.JSON, ignore_medley=False)
+        pages = sing_it['pages']
+        self.assertTrue(pages)
+        self.assertEqual(pages[0]['t1'], 0.0)
+        self.assertEqual(pages[-1]['t2'], 30.0)
+        for note in sing_it['notes']:
+            self.assertTrue(any(p['t1'] <= note['t1'] and note['t2'] <= p['t2'] for p in pages))
+
     def test_txt_to_modern_solo_and_feat_charts(self):
         with tempfile.TemporaryDirectory() as tmp:
             txt_path = os.path.join(tmp, 'test.txt')
