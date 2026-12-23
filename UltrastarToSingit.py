@@ -187,6 +187,7 @@ def map_data(us_data, song_duration, pitch_corr, input_file_name, ignore_medley=
         video_gap = float(us_data["VIDEOGAP"].replace(',', '.'))
 
     last_page = 0.0
+    last_note_end = 0.0
     end = 1
     previous_line = []
     
@@ -194,6 +195,7 @@ def map_data(us_data, song_duration, pitch_corr, input_file_name, ignore_medley=
         if note[0] in [':', '*', 'F', 'R', 'G']:
             start = float(note[1]) * 60 / bpm / 4 + gap + video_gap
             end = start + float(note[2]) * 60 / bpm / 4
+            last_note_end = end
             lyric_text = normalize_text(note[4], keep_accents=keep_accents) if len(note) > 4 else ""
             
             if lyric_text.strip() != "~": # if the lyric is just a tilde, don't add it to on-screen lyrics
@@ -256,7 +258,7 @@ def map_data(us_data, song_duration, pitch_corr, input_file_name, ignore_medley=
             end = float(note[1]) * 60 / bpm / 4 + gap + video_gap
             # a repeated or backwards break line would make a page with no time (t2 <= t1),
             # the kind of page that freezes the game's lyrics and note bars
-            if end > last_page:
+            if round(end, 3) > round(last_page, 3):
                 sing_it["pages"].append({"t1": start, "t2": end, "value": ""})
                 last_page = end
             
@@ -267,13 +269,16 @@ def map_data(us_data, song_duration, pitch_corr, input_file_name, ignore_medley=
             previous_line = note
 
         elif note[0] == "E":
-            if end > last_page:
-                sing_it["pages"].append({"t1": last_page, "t2": end, "value": ""})
-                last_page = end
-            # the trailing page only when there is audio left: a chart longer than the audio
-            # used to add a page with t2 < t1
-            if song_duration > last_page:
-                sing_it["pages"].append({"t1": last_page, "t2": song_duration, "value": ""})
+            # pages are closed after the loop, with or without this line
+            pass
+
+    # close the chart after the last note: the last notes need a page and the last page
+    # runs to the end of the audio, also when the txt has no E line
+    if round(last_note_end, 3) > round(last_page, 3):
+        sing_it["pages"].append({"t1": last_page, "t2": last_note_end, "value": ""})
+        last_page = last_note_end
+    if round(song_duration, 3) > round(last_page, 3):
+        sing_it["pages"].append({"t1": last_page, "t2": song_duration, "value": ""})
 
     log_debug("--- Analyzing Structure ---")
     choruses = []
