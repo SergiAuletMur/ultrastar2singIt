@@ -324,14 +324,27 @@ class ModernChartTest(unittest.TestCase):
                 self.assertNotIn('#p', value)
         self.assertTrue(len(iv['notes_full']) and len(iv['notes2_full']))
 
-    def test_feat_voice_one_is_the_whole_song(self):
+    def test_feat_voice_one_is_the_first_singer_and_voice_two_takes_the_rest(self):
         sing_it = song([f"line{i}" for i in range(6)], chorus=(2, 3))
+        p1, p2 = U._duet_players(sing_it)
+        one_ids = {id(n) for n in p1}
+        voice_two = [n for n in p2 if id(n) not in one_ids]
         _, _, iv = self.write_feat(sing_it)
-        self.assertEqual([v for _, _, v in iv['notes_full']], [n["value"] for n in sing_it["notes"]])
-        self.assertEqual([v for _, _, v in iv['lyrics']], [t["value"] for t in sing_it["text"]])
-        v2 = {(a, b) for a, b, _ in iv['notes2_full']}
+        self.assertEqual([v for _, _, v in iv['notes_full']], [n["value"] for n in p1])
+        self.assertEqual([v for _, _, v in iv['lyrics']],
+                         [U._note_lyric(n["value"]) for n in p1])
+        self.assertEqual([v for _, _, v in iv['notes2_full']], [n["value"] for n in voice_two])
+        self.assertEqual([v for _, _, v in iv['lyrics2']],
+                         [U._note_lyric(n["value"]) for n in voice_two])
+        v1 = {(r3(n["t1"]), r3(n["t2"])) for n in p1}
+        v2 = {(r3(n["t1"]), r3(n["t2"])) for n in voice_two}
         self.assertTrue(v2)
-        self.assertTrue(v2 <= {(r3(n["t1"]), r3(n["t2"])) for n in sing_it["notes"]})
+        self.assertFalse(v1 & v2)
+        chorus = {(r3(n["t1"]), r3(n["t2"])) for n in sing_it["notes"]
+                  if any(s["t1"] <= (n["t1"] + n["t2"]) / 2 <= s["t2"] for s in sing_it["structure"])}
+        self.assertTrue(chorus)
+        self.assertTrue(chorus <= v1)
+        self.assertFalse(chorus & v2)
 
     def test_feat_pages_shared_by_both_players(self):
         sing_it = song(["a", "b", "c", "d"])
@@ -350,7 +363,7 @@ class ModernChartTest(unittest.TestCase):
         sing_it["notes"][4]["player"] = 1
         sing_it["notes"][5]["player"] = 1
         _, _, iv = self.write_feat(sing_it)
-        self.assertEqual(len(iv['notes_full']), 6)
+        self.assertEqual(len(iv['notes_full']), 4)
         self.assertEqual(len(iv['notes2_full']), 2)
 
     def test_feat_keeps_golden_notes(self):
@@ -384,12 +397,14 @@ class ModernChartTest(unittest.TestCase):
             _, _, iv = layers_of(os.path.join(tmp, 't_feat.vxla'))
         p1 = [v for _, _, v in iv['notes_full']]
         p2 = [v for _, _, v in iv['notes2_full']]
-        self.assertEqual(len(p1), 3)
-        self.assertEqual(len(p2), 2)
+        self.assertEqual(len(p1), 2)
+        self.assertEqual(len(p2), 1)
         self.assertIn('hello', p1[0])
         self.assertIn('both', p1[-1])
         self.assertIn('world', p2[0])
-        self.assertIn('both', p2[-1])
+        # P3 is sung by both: it sits in a 'feat' segment, where both players sing voice 1
+        both = [t for t in iv['notes_full'] if 'both' in t[2]][0]
+        self.assertTrue(any(a <= both[0] < b for a, b, v in iv['segments'] if v == 'feat'))
 
     def test_feat_no_notes_returns_false(self):
         empty = {"text": [], "notes": [], "pages": [], "structure": [], "is_duet": False}
